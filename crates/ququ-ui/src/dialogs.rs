@@ -1,9 +1,13 @@
 //! 接続・ログインダイアログ、安全確認モーダル、およびバージョン情報ダイアログの描画モジュール。
 
 use crate::state::{AppAction, ConfirmAction, ConfirmModal, UiState};
-use crate::theme::{AppTheme, env_color};
+use crate::theme::{AppTheme, env_color, parse_hex_color};
 use egui::{Align, Color32, RichText, Stroke, Ui};
-use ququ_core::{ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, OracleConnectMode};
+use ququ_core::{
+    ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, OracleConnectMode,
+    find_tnsnames_path, parse_tnsnames,
+};
+use std::fs;
 
 /// 接続・ログインおよび接続プロファイル管理ダイアログを描画する。
 pub fn render_login_dialog(
@@ -414,8 +418,59 @@ fn render_profile_editor(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<App
                                     ui.end_row();
                                 }
                                 OracleConnectMode::Tns => {
+                                    if !state.login_dialog.tns_loaded {
+                                        reload_tns_candidates(state);
+                                    }
                                     ui.label("TNS 名:");
-                                    ui.text_edit_singleline(&mut edit.tns_name);
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut edit.tns_name)
+                                                    .desired_width(145.0)
+                                                    .hint_text("エイリアス名..."),
+                                            );
+                                            if ui.button("再読込").clicked() {
+                                                reload_tns_candidates(state);
+                                            }
+                                        });
+                                        if !state.login_dialog.tns_entries.is_empty() {
+                                            let selected_label = if edit.tns_name.trim().is_empty() {
+                                                "候補から選択...".to_string()
+                                            } else {
+                                                edit.tns_name.clone()
+                                            };
+                                            egui::ComboBox::from_id_salt("tns_alias_combo")
+                                                .selected_text(selected_label)
+                                                .width(200.0)
+                                                .show_ui(ui, |ui| {
+                                                    for entry in &state.login_dialog.tns_entries {
+                                                        let detail = entry
+                                                            .service_name
+                                                            .as_deref()
+                                                            .or(entry.sid.as_deref())
+                                                            .unwrap_or("");
+                                                        let text = format!(
+                                                            "{} ({}:{}/{})",
+                                                            entry.alias, entry.host, entry.port, detail
+                                                        );
+                                                        ui.selectable_value(
+                                                            &mut edit.tns_name,
+                                                            entry.alias.clone(),
+                                                            text,
+                                                        );
+                                                    }
+                                                });
+                                        }
+                                        let hint = match &state.login_dialog.tns_source_path {
+                                            Some(p) => format!(
+                                                "読込元: {p} ({}件)",
+                                                state.login_dialog.tns_entries.len()
+                                            ),
+                                            None => "tnsnames.ora 未検出（設定画面または TNS_ADMIN を確認）"
+                                                .to_string(),
+                                        };
+                                        ui.label(RichText::new(hint).small().color(Color32::GRAY));
+                                    });
                                     ui.end_row();
                                 }
                             }
@@ -425,6 +480,23 @@ fn render_profile_editor(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<App
                             ui.end_row();
                         }
                     }
+
+                    ui.label("識別カラー:");
+                    ui.horizontal(|ui| {
+                        let mut c = parse_hex_color(&edit.accent_color, env_color(edit.env));
+                        if ui.color_edit_button_srgba(&mut c).changed() {
+                            edit.accent_color = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut edit.accent_color)
+                                .desired_width(82.0)
+                                .hint_text("#RRGGBB"),
+                        );
+                        if ui.button("環境既定").clicked() {
+                            edit.accent_color = edit.env.default_accent_hex().to_string();
+                        }
+                    });
+                    ui.end_row();
 
                     ui.label("安全オプション:");
                     ui.vertical(|ui| {
@@ -566,12 +638,272 @@ fn execute_confirmed_action(
         ConfirmAction::ExitWithUncommitted { .. } => {
             actions.push(AppAction::ConfirmExitClose);
         }
+        ConfirmAction::DisconnectWithUncommitted { .. } => {
+            actions.push(AppAction::Disconnect);
+        }
+        ConfirmAction::ExecuteScript {
+            statements,
+            stop_on_error,
+        } => {
+            actions.push(AppAction::ExecuteScript {
+                statements,
+                allow_write: !state.read_only_session,
+                stop_on_error,
+            });
+        }
         ConfirmAction::ApplyGridDml { dmls } => {
             actions.push(AppAction::ApplyGridDml {
                 dmls,
                 allow_write: !state.read_only_session,
             });
         }
+    }
+}
+
+/// `tnsnames.ora` を探索・パースし、ログインダイアログの TNS 候補キャッシュを更新する。
+fn reload_tns_candidates(state: &mut UiState) {
+    state.login_dialog.tns_loaded = true;
+    state.login_dialog.tns_entries.clear();
+    state.login_dialog.tns_source_path = None;
+
+    let override_path = if state.config.tns_admin_path.trim().is_empty() {
+        None
+    } else {
+        Some(state.config.tns_admin_path.as_str())
+    };
+    let Some(path) = find_tnsnames_path(override_path) else {
+        return;
+    };
+    if let Ok(content) = fs::read_to_string(&path) {
+        state.login_dialog.tns_entries = parse_tnsnames(&content);
+        state.login_dialog.tns_source_path = Some(path.display().to_string());
+    }
+}
+
+/// 未コミット変更がある状態での DB 切断確認モーダルを開く。
+pub fn open_disconnect_confirm(state: &mut UiState) {
+    state.confirm_modal = Some(ConfirmModal {
+        title: "未コミットの変更があります（切断確認）".to_string(),
+        message: format!(
+            "未コミットの DB 変更が {} 件あります。\nこのまま切断すると未コミットの変更はロールバックされます。切断してもよろしいですか？",
+            state.uncommitted_count
+        ),
+        sql_preview: None,
+        is_danger: state.is_production() || state.uncommitted_count > 0,
+        confirm_label: "破棄して切断".to_string(),
+        action: ConfirmAction::DisconnectWithUncommitted {
+            uncommitted_count: state.uncommitted_count,
+        },
+    });
+}
+
+/// アプリ全体設定ダイアログを開き、キャンセル時の復元用バックアップを保存する。
+pub fn open_settings_dialog(state: &mut UiState) {
+    if !state.settings_dialog.open {
+        state.settings_dialog.backup = Some(state.config.clone());
+        state.settings_dialog.open = true;
+    }
+}
+
+/// アプリ全体設定ダイアログ（`config.toml` 全項目編集・ライブプレビュー対応）を描画する。
+pub fn render_settings_dialog(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    actions: &mut Vec<AppAction>,
+) {
+    if !state.settings_dialog.open {
+        return;
+    }
+
+    let mut open = state.settings_dialog.open;
+    let mut save_clicked = false;
+    let mut cancel_clicked = false;
+
+    egui::Window::new("設定 (config.toml)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([520.0, 420.0])
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("settings_dialog_scroll")
+                .max_height(340.0)
+                .show(ui, |ui| {
+                    ui.heading("表示・エディタ");
+                    egui::Grid::new("settings_display_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("テーマ:");
+                            ui.checkbox(&mut state.config.dark_mode, "ダークテーマを有効にする");
+                            ui.end_row();
+
+                            ui.label("エディタフォントサイズ:");
+                            ui.add(
+                                egui::DragValue::new(&mut state.config.font_size)
+                                    .range(9.0..=28.0)
+                                    .speed(0.5)
+                                    .suffix(" pt"),
+                            );
+                            ui.end_row();
+
+                            ui.label("新規タブの文字コード:");
+                            egui::ComboBox::from_id_salt("settings_encoding_combo")
+                                .selected_text(match state.config.default_encoding.as_str() {
+                                    "utf-8-bom" => "UTF-8 (BOM付き)",
+                                    _ => "UTF-8",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut state.config.default_encoding,
+                                        "utf-8".to_string(),
+                                        "UTF-8",
+                                    );
+                                    ui.selectable_value(
+                                        &mut state.config.default_encoding,
+                                        "utf-8-bom".to_string(),
+                                        "UTF-8 (BOM付き)",
+                                    );
+                                });
+                            ui.end_row();
+
+                            ui.label("新規タブの改行コード:");
+                            egui::ComboBox::from_id_salt("settings_eol_combo")
+                                .selected_text(match state.config.default_line_ending.as_str() {
+                                    "lf" => "LF (\\n)",
+                                    "cr" => "CR (\\r)",
+                                    _ => "CRLF (\\r\\n)",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut state.config.default_line_ending,
+                                        "crlf".to_string(),
+                                        "CRLF (\\r\\n)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut state.config.default_line_ending,
+                                        "lf".to_string(),
+                                        "LF (\\n)",
+                                    );
+                                    ui.selectable_value(
+                                        &mut state.config.default_line_ending,
+                                        "cr".to_string(),
+                                        "CR (\\r)",
+                                    );
+                                });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.heading("クエリ・グリッド・Oracle 接続");
+                    egui::Grid::new("settings_query_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label("初期フェッチ上限行数:");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut state.config.default_fetch_limit)
+                                        .range(0..=1_000_000)
+                                        .speed(100),
+                                );
+                                ui.label(
+                                    RichText::new("(0 で全件取得)").small().color(Color32::GRAY),
+                                );
+                            });
+                            ui.end_row();
+
+                            ui.label("日時表示フォーマット:");
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut state.config.date_format)
+                                        .desired_width(240.0)
+                                        .hint_text("YYYY-MM-DD HH:MM:SS"),
+                                );
+                                ui.horizontal(|ui| {
+                                    for preset in [
+                                        "YYYY-MM-DD HH:MM:SS",
+                                        "YYYY/MM/DD HH:MM:SS",
+                                        "YYYY-MM-DD",
+                                    ] {
+                                        if ui.small_button(preset).clicked() {
+                                            state.config.date_format = preset.to_string();
+                                        }
+                                    }
+                                });
+                            });
+                            ui.end_row();
+
+                            ui.label("tnsnames.ora パス:");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut state.config.tns_admin_path)
+                                        .desired_width(220.0)
+                                        .hint_text("空欄時は環境変数 TNS_ADMIN を参照"),
+                                );
+                                if ui.button("ファイル...").clicked()
+                                    && let Some(path) = rfd::FileDialog::new()
+                                        .add_filter("TNS 設定", &["ora"])
+                                        .pick_file()
+                                {
+                                    state.config.tns_admin_path = path.display().to_string();
+                                    state.login_dialog.tns_loaded = false;
+                                }
+                                if ui.button("フォルダ...").clicked()
+                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    state.config.tns_admin_path = dir.display().to_string();
+                                    state.login_dialog.tns_loaded = false;
+                                }
+                            });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.heading("安全ガード");
+                    ui.checkbox(
+                        &mut state.config.confirm_where_less_dml,
+                        "WHERE 句なしの UPDATE / DELETE 実行前に確認ダイアログを表示する",
+                    );
+                    ui.checkbox(
+                        &mut state.config.collapse_production_connections,
+                        "ログイン画面で本番環境セクションを初期折りたたみ状態にする",
+                    );
+                });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("既定値に戻す").clicked() {
+                    state.config = ququ_core::AppConfig::default();
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("保存 (OK)").clicked() {
+                        save_clicked = true;
+                    }
+                    if ui.button("キャンセル").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+        });
+
+    if save_clicked {
+        state.login_dialog.production_expanded = !state.config.collapse_production_connections;
+        state.login_dialog.tns_loaded = false;
+        state.settings_dialog.backup = None;
+        state.settings_dialog.open = false;
+        actions.push(AppAction::SaveConfig);
+        state.status_notice = Some("設定を保存しました。".to_string());
+    } else if cancel_clicked || !open {
+        if let Some(prev) = state.settings_dialog.backup.take() {
+            state.config = prev;
+        }
+        state.settings_dialog.open = false;
     }
 }
 

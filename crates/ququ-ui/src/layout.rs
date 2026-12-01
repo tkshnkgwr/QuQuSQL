@@ -1,13 +1,20 @@
 //! メインウィンドウ全体の 2×2 スプリットペイン・メニュー・ツールバー・本番警告バナーを描画するモジュール。
 
 use crate::browser::{render_object_detail_pane, render_object_list_pane};
-use crate::dialogs::{render_confirm_modal, render_login_dialog, render_version_dialog};
+use crate::dialogs::{
+    open_disconnect_confirm, open_settings_dialog, render_confirm_modal, render_login_dialog,
+    render_settings_dialog, render_version_dialog,
+};
 use crate::editor::render_editor_pane;
 use crate::grid::render_result_grid;
-use crate::state::{AppAction, BottomTab, ConfirmAction, ConfirmModal, SqlTab, UiState};
+use crate::state::{
+    AppAction, BottomTab, ConfirmAction, ConfirmModal, SqlTab, UiState,
+};
 use crate::theme::{AppTheme, env_color, profile_accent_color};
 use egui::{Align, Color32, Key, Modifiers, RichText, Sense, Ui};
-use ququ_sql::{StatementKind, analyze_statement, is_dml_without_where, statement_at_offset};
+use ququ_sql::{
+    StatementKind, analyze_statement, is_dml_without_where, split_statements, statement_at_offset,
+};
 use std::fs;
 
 /// メイン UI 全体を描画し、発生したユーザーアクション一覧を返す。
@@ -77,6 +84,17 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
                 }
                 if ui
                     .add_enabled(
+                        connected && !state.busy,
+                        egui::Button::new("▶▶ スクリプト全体を実行 (Ctrl+Shift+Enter)"),
+                    )
+                    .clicked()
+                {
+                    request_execute_script(state, &mut actions);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
                         connected && !state.busy && !state.read_only_session,
                         egui::Button::new("Commit"),
                     )
@@ -108,6 +126,11 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
                     actions.push(AppAction::SaveConfig);
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui.button("設定... (Ctrl+,)").clicked() {
+                    open_settings_dialog(state);
+                    ui.close_menu();
+                }
             });
 
             ui.menu_button("接続(C)", |ui| {
@@ -119,7 +142,11 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
                     .add_enabled(state.active_profile.is_some(), egui::Button::new("切断"))
                     .clicked()
                 {
-                    actions.push(AppAction::Disconnect);
+                    if state.uncommitted_count > 0 {
+                        open_disconnect_confirm(state);
+                    } else {
+                        actions.push(AppAction::Disconnect);
+                    }
                     ui.close_menu();
                 }
             });
@@ -195,6 +222,13 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
                 request_execute_current_sql(state, &mut actions);
             }
             if ui
+                .add_enabled(connected && !state.busy, egui::Button::new("▶▶ 全実行"))
+                .on_hover_text("スクリプト全体を一括実行 (Ctrl+Shift+Enter)")
+                .clicked()
+            {
+                request_execute_script(state, &mut actions);
+            }
+            if ui
                 .add_enabled(
                     connected && !state.busy && !state.read_only_session,
                     egui::Button::new("Commit"),
@@ -219,6 +253,9 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
             }
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("設定...").clicked() {
+                    open_settings_dialog(state);
+                }
                 if ui.button("接続設定...").clicked() {
                     state.login_dialog.open = true;
                 }
@@ -376,6 +413,7 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
 
     // 6. モーダル（接続ダイアログ・安全確認モーダル・バージョン情報ダイアログ）
     render_login_dialog(ctx, state, theme, &mut actions);
+    render_settings_dialog(ctx, state, &mut actions);
     render_confirm_modal(ctx, state, &mut actions);
     render_version_dialog(ctx, state);
 
@@ -781,25 +819,52 @@ fn render_right_area(
     );
 }
 
-/// グローバルショートカットキー（F5 / Ctrl+Enter / Ctrl+F / Ctrl+H / Ctrl+N/O/S / F8）を処理する。
+/// グローバルショートカットキー（F5 / Ctrl+Enter / Ctrl+Shift+Enter / Ctrl+F / Ctrl+H / Ctrl+N/O/S / Ctrl+, / F8）を処理する。
 fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<AppAction>) {
-    if state.confirm_modal.is_some() || state.login_dialog.open || state.show_version_dialog {
+    if state.confirm_modal.is_some()
+        || state.login_dialog.open
+        || state.settings_dialog.open
+        || state.show_version_dialog
+    {
         return;
     }
 
-    let (exec_pressed, find_pressed, replace_pressed, new_tab, open_file, save_file, toggle_browser) =
-        ctx.input_mut(|i| {
-            let exec = i.key_pressed(Key::F5) || i.consume_key(Modifiers::CTRL, Key::Enter);
-            let find = i.consume_key(Modifiers::CTRL, Key::F);
-            let repl = i.consume_key(Modifiers::CTRL, Key::H);
-            let new_t = i.consume_key(Modifiers::CTRL, Key::N);
-            let open_f = i.consume_key(Modifiers::CTRL, Key::O);
-            let save_f = i.consume_key(Modifiers::CTRL, Key::S);
-            let tog_b = i.key_pressed(Key::F8);
-            (exec, find, repl, new_t, open_f, save_f, tog_b)
-        });
+    let (
+        exec_script_pressed,
+        exec_pressed,
+        find_pressed,
+        replace_pressed,
+        new_tab,
+        open_file,
+        save_file,
+        open_settings,
+        toggle_browser,
+    ) = ctx.input_mut(|i| {
+        let exec_script = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Enter);
+        let exec = i.key_pressed(Key::F5) || i.consume_key(Modifiers::CTRL, Key::Enter);
+        let find = i.consume_key(Modifiers::CTRL, Key::F);
+        let repl = i.consume_key(Modifiers::CTRL, Key::H);
+        let new_t = i.consume_key(Modifiers::CTRL, Key::N);
+        let open_f = i.consume_key(Modifiers::CTRL, Key::O);
+        let save_f = i.consume_key(Modifiers::CTRL, Key::S);
+        let settings = i.consume_key(Modifiers::CTRL, Key::Comma);
+        let tog_b = i.key_pressed(Key::F8);
+        (
+            exec_script,
+            exec,
+            find,
+            repl,
+            new_t,
+            open_f,
+            save_f,
+            settings,
+            tog_b,
+        )
+    });
 
-    if exec_pressed && state.active_profile.is_some() && !state.busy {
+    if exec_script_pressed && state.active_profile.is_some() && !state.busy {
+        request_execute_script(state, actions);
+    } else if exec_pressed && state.active_profile.is_some() && !state.busy {
         request_execute_current_sql(state, actions);
     }
     if find_pressed {
@@ -818,6 +883,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
     }
     if save_file {
         save_active_tab(state, false);
+    }
+    if open_settings {
+        open_settings_dialog(state);
     }
     if toggle_browser {
         state.window_state.show_browser = !state.window_state.show_browser;
@@ -971,6 +1039,161 @@ fn request_execute_current_sql(state: &mut UiState, actions: &mut Vec<AppAction>
     });
 }
 
+/// アクティブタブ全体（選択範囲がある場合は選択範囲内）をセミコロン区切りで分割し、
+/// 安全ガードを通した上で複数文スクリプトを一括実行する。
+fn request_execute_script(state: &mut UiState, actions: &mut Vec<AppAction>) {
+    let Some(tab) = state.active_tab_ref() else {
+        return;
+    };
+
+    let source_text = if let Some((a, b)) = tab.selection_byte_range {
+        &tab.text[a.min(tab.text.len())..b.min(tab.text.len())]
+    } else {
+        tab.text.as_str()
+    };
+
+    let statements: Vec<String> = split_statements(source_text)
+        .into_iter()
+        .map(|s| s.sql.to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if statements.is_empty() {
+        state.status_notice = Some("実行対象の SQL 文がありません。".to_string());
+        return;
+    }
+    if statements.len() == 1 {
+        // 1 文のみの場合は既存の単文ガードにそのまま委譲する
+        let single = statements.into_iter().next().unwrap_or_default();
+        let kind = analyze_statement(&single);
+        if state.read_only_session
+            && matches!(
+                kind,
+                StatementKind::Dml | StatementKind::Ddl | StatementKind::Commit
+            )
+        {
+            state.push_log(
+                single,
+                "エラー: 読み取り専用モードのため更新系 SQL はブロックされました。".to_string(),
+                true,
+                None,
+            );
+            state.bottom_tab = BottomTab::Log;
+            return;
+        }
+        // 単文実行と同じ安全チェックを通すため、選択・カーソル依存を避けて一括確認フローへ落とす
+        request_execute_script_statements(state, vec![single], actions);
+        return;
+    }
+
+    request_execute_script_statements(state, statements, actions);
+}
+
+/// 分割済み SQL 文列に対して各種安全ガードを検証し、確認モーダルまたは一括実行アクションを発行する。
+fn request_execute_script_statements(
+    state: &mut UiState,
+    statements: Vec<String>,
+    actions: &mut Vec<AppAction>,
+) {
+    let mut has_write = false;
+    let mut has_dml = false;
+    let mut has_ddl = false;
+    let mut has_commit = false;
+    let mut has_where_less_dml = false;
+
+    for sql in &statements {
+        let kind = analyze_statement(sql);
+        match kind {
+            StatementKind::Dml => {
+                has_write = true;
+                has_dml = true;
+                if is_dml_without_where(sql) {
+                    has_where_less_dml = true;
+                }
+            }
+            StatementKind::Ddl => {
+                has_write = true;
+                has_ddl = true;
+            }
+            StatementKind::Commit => {
+                has_write = true;
+                has_commit = true;
+            }
+            StatementKind::Query | StatementKind::Rollback | StatementKind::Other => {}
+        }
+    }
+
+    if state.read_only_session && has_write {
+        state.push_log(
+            format!("スクリプト一括実行 ({} 文)", statements.len()),
+            "エラー: 読み取り専用モードのため更新系 SQL を含むスクリプトはブロックされました。"
+                .to_string(),
+            true,
+            None,
+        );
+        state.bottom_tab = BottomTab::Log;
+        return;
+    }
+
+    let is_prod = state.is_production();
+    let confirm_dml_ddl = state
+        .active_profile
+        .as_ref()
+        .is_some_and(|p| p.confirm_on_dml_ddl);
+    let confirm_commit = state
+        .active_profile
+        .as_ref()
+        .is_some_and(|p| p.confirm_on_commit);
+
+    let mut warnings = Vec::new();
+    if has_where_less_dml && state.config.confirm_where_less_dml {
+        warnings.push("・WHERE 句のない UPDATE / DELETE 文が含まれています（全件更新・削除の恐れ）。");
+    }
+    if has_ddl && (state.uncommitted_count > 0 || has_dml) {
+        warnings.push("・DDL 文が含まれており、Oracle 等では暗黙コミットが発生します。");
+    }
+    if has_commit && (is_prod || confirm_commit) {
+        warnings.push("・スクリプト内に COMMIT 文が含まれています。");
+    }
+    if (has_dml || has_ddl) && (is_prod || confirm_dml_ddl) {
+        if is_prod {
+            warnings.push("・⚠ 本番環境に対して更新系 SQL を一括実行しようとしています。");
+        } else {
+            warnings.push("・更新系 SQL を含むスクリプトを実行しようとしています。");
+        }
+    }
+
+    if !warnings.is_empty() {
+        let preview = statements
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("-- [{}]\n{};", i + 1, s))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        state.confirm_modal = Some(ConfirmModal {
+            title: format!("スクリプト一括実行の確認 ({} 文)", statements.len()),
+            message: format!(
+                "{}\n\nエラー発生時は後続文を停止して中断します。実行しますか？",
+                warnings.join("\n")
+            ),
+            sql_preview: Some(preview),
+            is_danger: is_prod || has_where_less_dml,
+            confirm_label: format!("{} 文を一括実行", statements.len()),
+            action: ConfirmAction::ExecuteScript {
+                statements,
+                stop_on_error: true,
+            },
+        });
+        return;
+    }
+
+    actions.push(AppAction::ExecuteScript {
+        statements,
+        allow_write: !state.read_only_session,
+        stop_on_error: true,
+    });
+}
+
 /// ツールバーやメニューからのコミット押下時に確認ガードを通す。
 fn request_commit(state: &mut UiState, actions: &mut Vec<AppAction>) {
     let is_prod = state.is_production();
@@ -1005,7 +1228,7 @@ fn request_commit(state: &mut UiState, actions: &mut Vec<AppAction>) {
     }
 }
 
-/// SQL ファイル選択ダイアログを開き、新しいタブとして読み込む。
+/// SQL ファイル選択ダイアログを開き、BOM・改行コードを判別して新しいタブとして読み込む。
 fn open_sql_file(state: &mut UiState) {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("SQL ファイル", &["sql", "txt"])
@@ -1015,7 +1238,7 @@ fn open_sql_file(state: &mut UiState) {
     };
 
     if let Ok(bytes) = fs::read(&path) {
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let (text, encoding, line_ending) = decode_sql_bytes(&bytes, &state.config.default_line_ending);
         let id = state.next_tab_id;
         state.next_tab_id += 1;
         let title = path
@@ -1023,14 +1246,14 @@ fn open_sql_file(state: &mut UiState) {
             .and_then(|s| s.to_str())
             .unwrap_or("Query.sql")
             .to_string();
-        let mut tab = SqlTab::new(id, title, text);
+        let mut tab = SqlTab::new_with_format(id, title, text, &encoding, &line_ending);
         tab.file_path = Some(path);
         state.tabs.push(tab);
         state.active_tab = state.tabs.len() - 1;
     }
 }
 
-/// アクティブな SQL タブの内容をファイルへ保存する。
+/// アクティブな SQL タブの内容をタブの文字コード・改行コード設定に従ってファイルへ保存する。
 fn save_active_tab(state: &mut UiState, force_dialog: bool) {
     let Some(tab) = state.active_tab_mut() else {
         return;
@@ -1045,18 +1268,58 @@ fn save_active_tab(state: &mut UiState, force_dialog: bool) {
         tab.file_path.clone()
     };
 
-    if let Some(path) = target
-        && fs::write(&path, tab.text.as_bytes()).is_ok()
-    {
-        tab.title = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&tab.title)
-            .to_string();
-        tab.file_path = Some(path);
-        tab.dirty = false;
-        state.status_notice = Some("ファイルを保存しました。".to_string());
+    if let Some(path) = target {
+        let encoded = encode_sql_bytes(&tab.text, &tab.encoding, &tab.line_ending);
+        if fs::write(&path, encoded).is_ok() {
+            tab.title = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&tab.title)
+                .to_string();
+            tab.file_path = Some(path);
+            tab.dirty = false;
+            tab.refresh_encoding_label();
+            state.status_notice = Some("ファイルを保存しました。".to_string());
+        }
     }
+}
+
+/// 読み込んだバイト列から UTF-8 BOM の有無・改行コードを判別し、エディタ内部表現（LF）へ変換する。
+fn decode_sql_bytes(bytes: &[u8], fallback_eol: &str) -> (String, String, String) {
+    let (encoding, body) = if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        ("utf-8-bom".to_string(), stripped)
+    } else {
+        ("utf-8".to_string(), bytes)
+    };
+    let raw = String::from_utf8_lossy(body);
+    let line_ending = if raw.contains("\r\n") {
+        "crlf".to_string()
+    } else if raw.contains('\n') {
+        "lf".to_string()
+    } else if raw.contains('\r') {
+        "cr".to_string()
+    } else {
+        crate::state::normalize_line_ending(fallback_eol)
+    };
+    // egui::TextEdit 内部は LF 統一が安定するため読込時に正規化する
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    (normalized, encoding, line_ending)
+}
+
+/// エディタ本文を指定の文字コード（UTF-8 / UTF-8 BOM）および改行コード（CRLF / LF / CR）へ変換する。
+fn encode_sql_bytes(text: &str, encoding: &str, line_ending: &str) -> Vec<u8> {
+    let lf_only = text.replace("\r\n", "\n").replace('\r', "\n");
+    let converted = match line_ending.to_ascii_lowercase().as_str() {
+        "lf" => lf_only,
+        "cr" => lf_only.replace('\n', "\r"),
+        _ => lf_only.replace('\n', "\r\n"),
+    };
+    let mut out = Vec::with_capacity(converted.len() + 3);
+    if encoding.eq_ignore_ascii_case("utf-8-bom") {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    out.extend_from_slice(converted.as_bytes());
+    out
 }
 
 /// 選択統計の浮動小数点数を小数点以下最大 4 桁で整形し、末尾の冗長なゼロを省く。
@@ -1086,5 +1349,20 @@ mod tests {
         assert!(txt.contains("-- 2026/11/27 17:00:00"));
         assert!(txt.contains("SELECT 1"));
         assert!(txt.contains("1 件選択されました"));
+    }
+
+    #[test]
+    fn encodes_and_decodes_utf8_bom_and_line_endings() {
+        let bytes = encode_sql_bytes("SELECT 1;\nSELECT 2;", "utf-8-bom", "crlf");
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert!(bytes.ends_with(b"SELECT 1;\r\nSELECT 2;"));
+
+        let (text, enc, eol) = decode_sql_bytes(&bytes, "lf");
+        assert_eq!(text, "SELECT 1;\nSELECT 2;");
+        assert_eq!(enc, "utf-8-bom");
+        assert_eq!(eol, "crlf");
+
+        let lf_bytes = encode_sql_bytes("A\r\nB", "utf-8", "lf");
+        assert_eq!(lf_bytes, b"A\nB");
     }
 }

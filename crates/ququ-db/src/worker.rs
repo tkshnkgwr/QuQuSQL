@@ -33,6 +33,17 @@ pub enum DbCommand {
         /// 更新系（DML / DDL / COMMIT）実行を許可するか
         allow_write: bool,
     },
+    /// 複数文の SQL スクリプトを先頭から順次一括実行する
+    ExecuteScript {
+        /// 実行する SQL 文一覧
+        statements: Vec<String>,
+        /// SELECT 時の初期フェッチ上限行数
+        fetch_limit: usize,
+        /// 更新系（DML / DDL / COMMIT）実行を許可するか
+        allow_write: bool,
+        /// エラー発生時に後続文の実行を中断するか
+        stop_on_error: bool,
+    },
     /// 結果セットの続きを追加フェッチする
     FetchMore {
         /// 元の SELECT 文
@@ -115,6 +126,21 @@ pub enum DbEvent {
         outcome: QueryOutcome,
         /// DDL 文を実行したかどうか（サイドバー自動再読込判定用）
         is_ddl: bool,
+        /// 未コミット変更が残っているか
+        has_uncommitted: bool,
+        /// 未コミット操作件数
+        uncommitted_count: usize,
+    },
+    /// 複数文スクリプトの一括実行完了
+    ScriptFinished {
+        /// 成功した文数
+        succeeded_count: usize,
+        /// 失敗した文数
+        failed_count: usize,
+        /// 実行対象の総文数
+        total_count: usize,
+        /// DDL 文が含まれていたか
+        has_ddl: bool,
         /// 未コミット変更が残っているか
         has_uncommitted: bool,
         /// 未コミット操作件数
@@ -301,78 +327,74 @@ fn worker_loop(
                     continue;
                 };
 
-                let kind = analyze_statement(&sql);
-                let is_ddl = kind == StatementKind::Ddl;
-                let start = Instant::now();
-
-                // UI 側ガードに加え、ワーカー層でも Read-Only 時の更新系実行を二重防衛する
-                let res: anyhow::Result<QueryOutcome> = match kind {
-                    StatementKind::Query | StatementKind::Other => {
-                        sess.execute_query(&sql, fetch_limit).map(QueryOutcome::Rows)
-                    }
-                    StatementKind::Dml => {
-                        if !allow_write {
-                            Err(anyhow::anyhow!(
-                                "読み取り専用モードのため DML の実行はブロックされました。"
-                            ))
-                        } else {
-                            sess.execute_dml(&sql).map(|rows| QueryOutcome::Affected {
-                                rows,
-                                elapsed_ms: start.elapsed().as_millis() as u64,
-                            })
-                        }
-                    }
-                    StatementKind::Ddl => {
-                        if !allow_write {
-                            Err(anyhow::anyhow!(
-                                "読み取り専用モードのため DDL の実行はブロックされました。"
-                            ))
-                        } else {
-                            sess.execute_ddl(&sql).map(|()| QueryOutcome::Message {
-                                text: "DDL を実行しました。".to_string(),
-                                elapsed_ms: start.elapsed().as_millis() as u64,
-                            })
-                        }
-                    }
-                    StatementKind::Commit => {
-                        if !allow_write {
-                            Err(anyhow::anyhow!(
-                                "読み取り専用モードのため COMMIT はブロックされました。"
-                            ))
-                        } else {
-                            sess.commit().map(|()| QueryOutcome::Message {
-                                text: "コミットしました。".to_string(),
-                                elapsed_ms: start.elapsed().as_millis() as u64,
-                            })
-                        }
-                    }
-                    StatementKind::Rollback => sess.rollback().map(|()| QueryOutcome::Message {
-                        text: "ロールバックしました。".to_string(),
-                        elapsed_ms: start.elapsed().as_millis() as u64,
-                    }),
-                };
-
-                match res {
-                    Ok(outcome) => send_event(
-                        &event_tx,
-                        repaint.as_ref(),
-                        DbEvent::QueryFinished {
-                            sql,
-                            outcome,
-                            is_ddl,
-                            has_uncommitted: sess.has_uncommitted_changes(),
-                            uncommitted_count: sess.uncommitted_count(),
-                        },
-                    ),
-                    Err(e) => send_event(
+                let _ = run_single_sql(
+                    sess.as_mut(),
+                    sql,
+                    fetch_limit,
+                    allow_write,
+                    &event_tx,
+                    repaint.as_ref(),
+                );
+            }
+            DbCommand::ExecuteScript {
+                statements,
+                fetch_limit,
+                allow_write,
+                stop_on_error,
+            } => {
+                let Some(sess) = session.as_mut() else {
+                    send_event(
                         &event_tx,
                         repaint.as_ref(),
                         DbEvent::Error {
-                            context: format!("SQL実行: {}", truncate_sql(&sql)),
-                            message: format!("{e:#}"),
+                            context: "スクリプト実行".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
                         },
-                    ),
+                    );
+                    continue;
+                };
+
+                let total_count = statements.len();
+                let mut succeeded_count = 0usize;
+                let mut failed_count = 0usize;
+                let mut has_ddl = false;
+
+                for sql in statements {
+                    match run_single_sql(
+                        sess.as_mut(),
+                        sql,
+                        fetch_limit,
+                        allow_write,
+                        &event_tx,
+                        repaint.as_ref(),
+                    ) {
+                        Ok(is_ddl) => {
+                            succeeded_count += 1;
+                            if is_ddl {
+                                has_ddl = true;
+                            }
+                        }
+                        Err(()) => {
+                            failed_count += 1;
+                            if stop_on_error {
+                                break;
+                            }
+                        }
+                    }
                 }
+
+                send_event(
+                    &event_tx,
+                    repaint.as_ref(),
+                    DbEvent::ScriptFinished {
+                        succeeded_count,
+                        failed_count,
+                        total_count,
+                        has_ddl,
+                        has_uncommitted: sess.has_uncommitted_changes(),
+                        uncommitted_count: sess.uncommitted_count(),
+                    },
+                );
             }
             DbCommand::FetchMore { sql, offset, limit } => {
                 let Some(sess) = session.as_mut() else {
@@ -588,6 +610,97 @@ fn worker_loop(
     }
 }
 
+/// 1 文の SQL を実行し、結果イベント（成功時は `QueryFinished`、失敗時は `Error`）を送信する。
+///
+/// 戻り値 `Ok(is_ddl)` は成功かつ DDL 文であったか、`Err(())` は失敗を表す。
+fn run_single_sql(
+    sess: &mut dyn DbSession,
+    sql: String,
+    fetch_limit: usize,
+    allow_write: bool,
+    event_tx: &Sender<DbEvent>,
+    repaint: &dyn Fn(),
+) -> Result<bool, ()> {
+    let kind = analyze_statement(&sql);
+    let is_ddl = kind == StatementKind::Ddl;
+    let start = Instant::now();
+
+    // UI 側ガードに加え、ワーカー層でも Read-Only 時の更新系実行を二重防衛する
+    let res: anyhow::Result<QueryOutcome> = match kind {
+        StatementKind::Query | StatementKind::Other => {
+            sess.execute_query(&sql, fetch_limit).map(QueryOutcome::Rows)
+        }
+        StatementKind::Dml => {
+            if !allow_write {
+                Err(anyhow::anyhow!(
+                    "読み取り専用モードのため DML の実行はブロックされました。"
+                ))
+            } else {
+                sess.execute_dml(&sql).map(|rows| QueryOutcome::Affected {
+                    rows,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                })
+            }
+        }
+        StatementKind::Ddl => {
+            if !allow_write {
+                Err(anyhow::anyhow!(
+                    "読み取り専用モードのため DDL の実行はブロックされました。"
+                ))
+            } else {
+                sess.execute_ddl(&sql).map(|()| QueryOutcome::Message {
+                    text: "DDL を実行しました。".to_string(),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                })
+            }
+        }
+        StatementKind::Commit => {
+            if !allow_write {
+                Err(anyhow::anyhow!(
+                    "読み取り専用モードのため COMMIT はブロックされました。"
+                ))
+            } else {
+                sess.commit().map(|()| QueryOutcome::Message {
+                    text: "コミットしました。".to_string(),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                })
+            }
+        }
+        StatementKind::Rollback => sess.rollback().map(|()| QueryOutcome::Message {
+            text: "ロールバックしました。".to_string(),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        }),
+    };
+
+    match res {
+        Ok(outcome) => {
+            send_event(
+                event_tx,
+                repaint,
+                DbEvent::QueryFinished {
+                    sql,
+                    outcome,
+                    is_ddl,
+                    has_uncommitted: sess.has_uncommitted_changes(),
+                    uncommitted_count: sess.uncommitted_count(),
+                },
+            );
+            Ok(is_ddl)
+        }
+        Err(e) => {
+            send_event(
+                event_tx,
+                repaint,
+                DbEvent::Error {
+                    context: format!("SQL実行: {}", truncate_sql(&sql)),
+                    message: format!("{e:#}"),
+                },
+            );
+            Err(())
+        }
+    }
+}
+
 /// エラーログ表示向けに SQL 文字列を先頭 60 文字までに省略整形する。
 fn truncate_sql(sql: &str) -> String {
     let single_line = sql.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -796,6 +909,33 @@ mod tests {
                 assert_eq!(statement_count, 1);
                 assert!(has_uncommitted);
                 assert_eq!(uncommitted_count, 1);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // ExecuteScript で複数文を順次実行し、エラー時停止も機能することを確認
+        worker.send(DbCommand::ExecuteScript {
+            statements: vec![
+                "SELECT 1".to_string(),
+                "INSERT INTO T VALUES (1)".to_string(),
+                "SELECT 2".to_string(),
+            ],
+            fetch_limit: 1000,
+            allow_write: false,
+            stop_on_error: true,
+        });
+        assert!(matches!(recv_event(&worker), DbEvent::QueryFinished { .. }));
+        assert!(matches!(recv_event(&worker), DbEvent::Error { .. }));
+        match recv_event(&worker) {
+            DbEvent::ScriptFinished {
+                succeeded_count,
+                failed_count,
+                total_count,
+                ..
+            } => {
+                assert_eq!(succeeded_count, 1);
+                assert_eq!(failed_count, 1);
+                assert_eq!(total_count, 3);
             }
             other => panic!("unexpected event: {other:?}"),
         }

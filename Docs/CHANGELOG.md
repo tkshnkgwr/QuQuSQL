@@ -8,6 +8,27 @@
 
 ---
 
+## [0.0.6-alpha] - 2026-12-01
+
+### Added / Fixed (未配線機能の解消・設定ダイアログ・スクリプト一括実行)
+- **設定ダイアログ UI (`ququ-ui`, `ququ-app`)**:
+  - メニュー「表示(V) → 設定... (`Ctrl+,`)」およびツールバー「設定...」から `config.toml` 全項目をライブプレビュー付きで編集・保存・キャンセル復元できる設定画面を追加。
+- **`AppConfig` 未配線項目の接続 (`ququ-core`, `ququ-ui`)**:
+  - `date_format` による日時表示書式整形（`CellValue::write_display_into_with_date_format`）を結果グリッド・編集グリッドへ適用。
+  - `collapse_production_connections` をログイン画面の本番セクション初期折りたたみ状態へ連動。
+  - `default_encoding` / `default_line_ending` を新規タブ作成・ファイル読込（UTF-8 BOM / 改行コード判別）・保存（BOM / CRLF / LF / CR 変換）へ連動。
+- **複数文スクリプト一括実行 (`ququ-db`, `ququ-ui`, `ququ-app`)**:
+  - `DbCommand::ExecuteScript` / `DbEvent::ScriptFinished` とメニュー「SQL(Q) → ▶▶ スクリプト全体を実行 (`Ctrl+Shift+Enter`)」・ツールバー「▶▶ 全実行」を追加（全ステートメントに対する事前安全ガード・エラー時停止・DDL 実行時サイドバー自動更新対応）。
+- **接続・安全ガード・状態保存の強化 (`ququ-ui`, `ququ-app`)**:
+  - ログイン画面の Oracle TNS モード編集フォームに `tnsnames.ora` エイリアス候補コンボボックス・再読込・読込元パス表示を追加。
+  - 接続プロファイル編集画面にカスタムアクセントカラー（カラーピッカー・HEX 入力・環境既定リセット）を追加。
+  - 未コミット変更が残っている状態での「接続(C) → 切断」にキャンセル既定の確認モーダルを追加。
+  - ウィンドウサイズ（`WindowState.width` / `height`）を実行中に同期し、終了時保存・次回起動時復元が機能するよう修正。
+- **ドキュメント更新 (`Docs/TODO.md`)**:
+  - 現時点の実装状況と仕様書を照合し、`Docs/TODO.md` を最新のタスク一覧へ刷新。
+
+---
+
 ## [0.0.5-alpha] - 2026-11-27
 
 ### Changed

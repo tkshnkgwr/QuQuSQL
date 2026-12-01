@@ -251,6 +251,7 @@ fn render_readonly_result_grid(
     }
 
     let mut cell_buf = String::with_capacity(64);
+    let date_format = state.config.date_format.clone();
     let mut selection_event: Option<SelectionEvent> = None;
     let mut copy_text: Option<String> = None;
     let sel_rect = rect_from_points(state.selection_anchor, state.selected_cell);
@@ -337,7 +338,7 @@ fn render_readonly_result_grid(
                             );
                         }
 
-                        val.write_display_into(&mut cell_buf);
+                        val.write_display_into_with_date_format(&mut cell_buf, &date_format);
                         let rich = if val.is_null() {
                             RichText::new(&cell_buf).italics().color(theme.null_fg)
                         } else {
@@ -844,6 +845,7 @@ fn render_grid_editor(
 
     let sel_rect = ge.selected_rect();
     let mut cell_buf = String::with_capacity(64);
+    let date_format = state.config.date_format.clone();
     let mut selection_event: Option<SelectionEvent> = None;
     let mut dbl_clicked_cell: Option<(usize, usize)> = None;
     let mut ctx_set_null: Option<(usize, usize, usize, usize)> = None;
@@ -1019,7 +1021,7 @@ fn render_grid_editor(
                         }
 
                         let val = ge.patch.cell_value(&ge.table, logical_row, col_idx);
-                        val.write_display_into(&mut cell_buf);
+                        val.write_display_into_with_date_format(&mut cell_buf, &date_format);
                         let mut rich = if val.is_null() {
                             RichText::new(&cell_buf).italics().color(theme.null_fg)
                         } else {

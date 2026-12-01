@@ -29,11 +29,28 @@ pub struct SqlTab {
     pub selection_byte_range: Option<(usize, usize)>,
     /// ステータスバーに表示する文字コード・改行コード表記
     pub encoding_label: String,
+    /// タブの保存用文字コード（`utf-8` / `utf-8-bom` 等）
+    pub encoding: String,
+    /// タブの保存用改行コード（`crlf` / `lf` / `cr`）
+    pub line_ending: String,
 }
 
 impl SqlTab {
     /// 指定タイトルと初期テキストで新しいタブを生成する。
     pub fn new(id: usize, title: impl Into<String>, text: impl Into<String>) -> Self {
+        Self::new_with_format(id, title, text, "utf-8", "crlf")
+    }
+
+    /// 文字コード・改行コード指定付きで新しいタブを生成する。
+    pub fn new_with_format(
+        id: usize,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        encoding: &str,
+        line_ending: &str,
+    ) -> Self {
+        let enc = normalize_encoding(encoding);
+        let eol = normalize_line_ending(line_ending);
         Self {
             id,
             title: title.into(),
@@ -44,9 +61,47 @@ impl SqlTab {
             cursor_line: 1,
             cursor_col: 1,
             selection_byte_range: None,
-            encoding_label: "UTF-8, CRLF".to_string(),
+            encoding_label: format_encoding_label(&enc, &eol),
+            encoding: enc,
+            line_ending: eol,
         }
     }
+
+    /// 現在の文字コード・改行コードからステータス表示用ラベルを再計算する。
+    pub fn refresh_encoding_label(&mut self) {
+        self.encoding_label = format_encoding_label(&self.encoding, &self.line_ending);
+    }
+}
+
+/// 文字コード識別子を正規化する。
+pub fn normalize_encoding(enc: &str) -> String {
+    match enc.trim().to_ascii_lowercase().as_str() {
+        "utf-8-bom" | "utf8-bom" | "utf-8 bom" => "utf-8-bom".to_string(),
+        _ => "utf-8".to_string(),
+    }
+}
+
+/// 改行コード識別子を正規化する。
+pub fn normalize_line_ending(eol: &str) -> String {
+    match eol.trim().to_ascii_lowercase().as_str() {
+        "lf" => "lf".to_string(),
+        "cr" => "cr".to_string(),
+        _ => "crlf".to_string(),
+    }
+}
+
+/// ステータスバー向けの「文字コード, 改行コード」ラベルを生成する。
+pub fn format_encoding_label(encoding: &str, line_ending: &str) -> String {
+    let enc_str = match encoding.to_ascii_lowercase().as_str() {
+        "utf-8-bom" => "UTF-8 (BOM)",
+        _ => "UTF-8",
+    };
+    let eol_str = match line_ending.to_ascii_lowercase().as_str() {
+        "lf" => "LF",
+        "cr" => "CR",
+        _ => "CRLF",
+    };
+    format!("{enc_str}, {eol_str}")
 }
 
 /// エディタの検索・置換バーの状態。
@@ -115,6 +170,18 @@ pub enum ConfirmAction {
         /// 未コミット操作件数
         uncommitted_count: usize,
     },
+    /// 未コミット変更がある状態での DB 切断
+    DisconnectWithUncommitted {
+        /// 未コミット操作件数
+        uncommitted_count: usize,
+    },
+    /// 複数文スクリプトの一括実行確認
+    ExecuteScript {
+        /// 実行予定の SQL 文一覧
+        statements: Vec<String>,
+        /// エラー発生時に後続文を停止するか
+        stop_on_error: bool,
+    },
     /// テーブル直接編集の差分 DML バッチ適用確認
     ApplyGridDml {
         /// 適用予定のパラメータ化 DML 群
@@ -156,6 +223,12 @@ pub struct LoginDialogState {
     pub error_msg: Option<String>,
     /// 本番セクションの展開状態（デフォルトは安全のため折りたたみ）
     pub production_expanded: bool,
+    /// `tnsnames.ora` から読み込んだ TNS エイリアス候補一覧
+    pub tns_entries: Vec<ququ_core::TnsEntry>,
+    /// 読み込み元 `tnsnames.ora` のファイルパス（未検出時は `None`）
+    pub tns_source_path: Option<String>,
+    /// TNS 候補の初回読込済みフラグ
+    pub tns_loaded: bool,
 }
 
 impl Default for LoginDialogState {
@@ -168,8 +241,20 @@ impl Default for LoginDialogState {
             is_creating_new: false,
             error_msg: None,
             production_expanded: false,
+            tns_entries: Vec::new(),
+            tns_source_path: None,
+            tns_loaded: false,
         }
     }
+}
+
+/// アプリ全体設定ダイアログ（`config.toml` 編集）の UI 状態。
+#[derive(Debug, Clone, Default)]
+pub struct SettingsDialogState {
+    /// ダイアログ表示フラグ
+    pub open: bool,
+    /// ダイアログを開く前の設定バックアップ（キャンセル時のロールバック用）
+    pub backup: Option<AppConfig>,
 }
 
 /// UI 層から `ququ-app`（DB ワーカー連携層）へ発行するアクション。
@@ -192,6 +277,15 @@ pub enum AppAction {
         sql: String,
         /// 更新系実行を許可するか
         allow_write: bool,
+    },
+    /// 複数文スクリプトの一括実行
+    ExecuteScript {
+        /// 実行する SQL 文一覧
+        statements: Vec<String>,
+        /// 更新系実行を許可するか
+        allow_write: bool,
+        /// エラー発生時に後続文を停止するか
+        stop_on_error: bool,
     },
     /// 結果セットの追加フェッチ
     FetchMore {
@@ -421,6 +515,8 @@ pub struct UiState {
 
     /// 接続・ログインダイアログ状態
     pub login_dialog: LoginDialogState,
+    /// 設定ダイアログ状態
+    pub settings_dialog: SettingsDialogState,
     /// バージョン情報ダイアログ表示フラグ
     pub show_version_dialog: bool,
     /// 表示中の安全確認モーダル
@@ -441,16 +537,19 @@ impl UiState {
         profiles: Vec<ConnectionProfile>,
         storage: Option<StoragePaths>,
     ) -> Self {
-        let initial_tab = SqlTab::new(
+        let initial_tab = SqlTab::new_with_format(
             1,
             "Query1.sql",
             "-- QuQuSQL へようこそ！\n-- Ctrl+Enter または F5 でカーソル位置の SQL を実行します。\n",
+            &config.default_encoding,
+            &config.default_line_ending,
         );
 
         let default_selected = profiles.first().map(|p| p.id.clone());
         let login_dialog = LoginDialogState {
             open: true,
             selected_profile_id: default_selected,
+            production_expanded: !config.collapse_production_connections,
             ..Default::default()
         };
 
@@ -488,6 +587,7 @@ impl UiState {
             selected_column_idx: None,
             pending_select_insert_table: None,
             login_dialog,
+            settings_dialog: SettingsDialogState::default(),
             show_version_dialog: false,
             confirm_modal: None,
             pending_exit: false,
@@ -510,7 +610,13 @@ impl UiState {
     pub fn add_new_tab(&mut self) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        let tab = SqlTab::new(id, format!("Query{id}.sql"), "");
+        let tab = SqlTab::new_with_format(
+            id,
+            format!("Query{id}.sql"),
+            "",
+            &self.config.default_encoding,
+            &self.config.default_line_ending,
+        );
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
     }

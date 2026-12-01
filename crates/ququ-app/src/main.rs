@@ -53,6 +53,7 @@ struct QuQuApp {
     worker: DbWorker,
     pending_profile: Option<ConnectionProfile>,
     last_dark_mode: bool,
+    script_running: bool,
 }
 
 impl QuQuApp {
@@ -89,13 +90,16 @@ impl QuQuApp {
             worker,
             pending_profile: None,
             last_dark_mode,
+            script_running: false,
         }
     }
 
     /// バックグラウンド DB ワーカーから届いたイベントを処理し UI 状態へ反映する。
     fn process_db_events(&mut self, ctx: &egui::Context) {
         while let Some(ev) = self.worker.try_recv() {
-            self.state.busy = false;
+            if !self.script_running {
+                self.state.busy = false;
+            }
             match ev {
                 DbEvent::Connected {
                     profile_id,
@@ -174,6 +178,45 @@ impl QuQuApp {
 
                     // DDL 実行時にサイドバーのオブジェクト一覧が表示中であれば自動で再読込する
                     if is_ddl
+                        && !self.script_running
+                        && self.state.window_state.show_browser
+                        && !self.state.selected_owner.is_empty()
+                    {
+                        self.worker.send(DbCommand::LoadObjects {
+                            owner: self.state.selected_owner.clone(),
+                            object_type: self.state.selected_object_type.clone(),
+                        });
+                    }
+                }
+                DbEvent::ScriptFinished {
+                    succeeded_count,
+                    failed_count,
+                    total_count,
+                    has_ddl,
+                    has_uncommitted: _,
+                    uncommitted_count,
+                } => {
+                    self.script_running = false;
+                    self.state.busy = false;
+                    self.state.uncommitted_count = uncommitted_count;
+                    let msg = if failed_count == 0 {
+                        format!(
+                            "スクリプト一括実行完了: {succeeded_count}/{total_count} 文すべて成功しました。"
+                        )
+                    } else {
+                        format!(
+                            "スクリプト一括実行中断: {succeeded_count}/{total_count} 文成功 / {failed_count} 件エラー"
+                        )
+                    };
+                    self.state.push_log(
+                        format!("スクリプト一括実行 ({total_count} 文)"),
+                        msg.clone(),
+                        failed_count > 0,
+                        None,
+                    );
+                    self.state.status_notice = Some(msg);
+
+                    if has_ddl
                         && self.state.window_state.show_browser
                         && !self.state.selected_owner.is_empty()
                     {
@@ -380,6 +423,20 @@ impl QuQuApp {
                         allow_write,
                     });
                 }
+                AppAction::ExecuteScript {
+                    statements,
+                    allow_write,
+                    stop_on_error,
+                } => {
+                    self.script_running = true;
+                    self.state.busy = true;
+                    self.worker.send(DbCommand::ExecuteScript {
+                        statements,
+                        fetch_limit: self.state.config.default_fetch_limit,
+                        allow_write,
+                        stop_on_error,
+                    });
+                }
                 AppAction::FetchMore { sql, offset, limit } => {
                     self.state.busy = true;
                     self.worker.send(DbCommand::FetchMore { sql, offset, limit });
@@ -467,6 +524,16 @@ impl eframe::App for QuQuApp {
         if self.last_dark_mode != self.state.config.dark_mode {
             self.last_dark_mode = self.state.config.dark_mode;
             AppTheme::for_mode(self.last_dark_mode).apply_to_ctx(ctx);
+        }
+
+        // 現在のウィンドウサイズを WindowState へ同期し、次回起動時に復元できるようにする
+        if let Some(inner_rect) = ctx.input(|i| i.viewport().inner_rect) {
+            let w = inner_rect.width();
+            let h = inner_rect.height();
+            if w >= 200.0 && h >= 200.0 {
+                self.state.window_state.width = w;
+                self.state.window_state.height = h;
+            }
         }
 
         // 未コミット変更または未保存 SQL タブがある状態でのウィンドウ終了をガードする

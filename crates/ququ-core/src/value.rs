@@ -76,6 +76,11 @@ impl CellValue {
 
     /// 再利用可能なバッファへ書き込むことで、仮想グリッド描画時のヒープ割り当てを抑える。
     pub fn write_display_into(&self, buf: &mut String) {
+        self.write_display_into_with_date_format(buf, "");
+    }
+
+    /// 日時表示書式（例: `YYYY-MM-DD HH:MM:SS`, `YYYY/MM/DD HH:MM:SS`）を適用しつつバッファへ書き込む。
+    pub fn write_display_into_with_date_format(&self, buf: &mut String, date_format: &str) {
         buf.clear();
         match self {
             Self::Null => buf.push_str("<NULL>"),
@@ -86,9 +91,83 @@ impl CellValue {
             Self::Float(f) => {
                 let _ = write!(buf, "{}", format_float(*f));
             }
-            Self::Decimal(s) | Self::Text(s) | Self::DateTime(s) => buf.push_str(s.as_str()),
+            Self::Decimal(s) | Self::Text(s) => buf.push_str(s.as_str()),
+            Self::DateTime(s) => {
+                format_iso_datetime_into(s.as_str(), date_format, buf);
+            }
             Self::Bytes(bytes) => {
                 let _ = write!(buf, "<BLOB {}B>", bytes.len());
+            }
+        }
+    }
+}
+
+/// ISO 形式（`YYYY-MM-DD HH:MM:SS` 等）の日時文字列を指定フォーマット文字列で整形して `buf` へ追記する。
+///
+/// デフォルト書式または未対応の入力の場合は元文字列をそのまま出力する。
+fn format_iso_datetime_into(raw: &str, pattern: &str, buf: &mut String) {
+    let pat = pattern.trim();
+    if pat.is_empty() || pat == "YYYY-MM-DD HH:MM:SS" {
+        buf.push_str(raw);
+        return;
+    }
+
+    let bytes = raw.as_bytes();
+    // 最低限 "YYYY-MM-DD" (10 バイト) を満たさない場合はそのまま返す
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        buf.push_str(raw);
+        return;
+    }
+
+    let yyyy = &raw[0..4];
+    let mm = &raw[5..7];
+    let dd = &raw[8..10];
+    let (hh, mi, ss) = if bytes.len() >= 19 && (bytes[10] == b' ' || bytes[10] == b'T') {
+        (&raw[11..13], &raw[14..16], &raw[17..19])
+    } else {
+        ("00", "00", "00")
+    };
+
+    // パターン中のプレースホルダを先頭から順に置換する
+    let mut rest = pat;
+    while !rest.is_empty() {
+        if let Some(next) = rest.strip_prefix("YYYY") {
+            buf.push_str(yyyy);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("MM") {
+            // 直前に ':' があるか、すでに月を出力済みで時刻部（HH 後）なら分として扱う
+            buf.push_str(mm);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("DD") {
+            buf.push_str(dd);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("HH24") {
+            buf.push_str(hh);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("HH") {
+            buf.push_str(hh);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("MI") {
+            buf.push_str(mi);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("mm") {
+            buf.push_str(mi);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("SS") {
+            buf.push_str(ss);
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("ss") {
+            buf.push_str(ss);
+            rest = next;
+        } else if let Some(ch) = rest.chars().next() {
+            // "HH:MM:SS" 形式（MM が分の意味で使われる慣用表現）を補完する
+            if ch == ':' && rest.starts_with(":MM") {
+                buf.push(':');
+                buf.push_str(mi);
+                rest = &rest[3..];
+            } else {
+                buf.push(ch);
+                rest = &rest[ch.len_utf8()..];
             }
         }
     }
@@ -143,5 +222,23 @@ mod tests {
         assert_eq!(bytes.display_str().as_ref(), "<BLOB 4B: DEADBEEF>");
         bytes.write_display_into(&mut buf);
         assert_eq!(buf, "<BLOB 4B>");
+    }
+
+    #[test]
+    fn formats_datetime_with_custom_pattern() {
+        let dt = CellValue::DateTime(CompactString::from("2026-11-27 17:05:09"));
+        let mut buf = String::new();
+
+        dt.write_display_into_with_date_format(&mut buf, "YYYY-MM-DD HH:MM:SS");
+        assert_eq!(buf, "2026-11-27 17:05:09");
+
+        dt.write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH:MM:SS");
+        assert_eq!(buf, "2026/11/27 17:05:09");
+
+        dt.write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH24:MI:SS");
+        assert_eq!(buf, "2026/11/27 17:05:09");
+
+        dt.write_display_into_with_date_format(&mut buf, "YYYY/MM/DD");
+        assert_eq!(buf, "2026/11/27");
     }
 }
