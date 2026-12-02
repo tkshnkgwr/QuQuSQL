@@ -45,6 +45,8 @@ pub struct EditableTableData {
     pub order_by: String,
     /// テーブルのカラム定義メタデータ。
     pub columns: Vec<ColumnMeta>,
+    /// 各列が編集可能かどうか（仮想列・更新不可ビュー列は `false`、空の場合は全列編集可能とみなす）。
+    pub col_editable: Vec<bool>,
     /// 各既存行の識別キー（ビュー等で取得不可の行は `None`）。
     pub row_keys: Vec<Option<RowKey>>,
     /// 取得したセルデータの本体。
@@ -60,6 +62,15 @@ impl EditableTableData {
     /// 指定した既存行が UPDATE / DELETE 用の識別キーを持っているかを返す。
     pub fn can_edit_existing_row(&self, row: usize) -> bool {
         self.row_keys.get(row).is_some_and(Option::is_some)
+    }
+
+    /// 指定した列インデックスが編集可能（仮想列・更新不可ビュー列でない）かを返す。
+    pub fn is_col_editable(&self, col: usize) -> bool {
+        if self.col_editable.is_empty() {
+            col < self.columns.len()
+        } else {
+            self.col_editable.get(col).copied().unwrap_or(false)
+        }
     }
 }
 
@@ -624,6 +635,7 @@ mod tests {
             where_clause: String::new(),
             order_by: String::new(),
             columns: cols,
+            col_editable: vec![true, true],
             row_keys: vec![
                 Some(RowKey::RowId("1".to_string())),
                 Some(RowKey::RowId("2".to_string())),

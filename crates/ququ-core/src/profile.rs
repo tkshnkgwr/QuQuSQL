@@ -283,6 +283,80 @@ impl Default for ConnectionsFile {
     }
 }
 
+/// `config.toml` の `[keymap]` セクションで主要ショートカットをカスタマイズするための設定。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeymapConfig {
+    /// 単文 SQL 実行（既定: `F5`、併せて `Ctrl+Enter` も常に動作）
+    pub execute_sql: String,
+    /// スクリプト一括実行（既定: `Ctrl+Shift+Enter`）
+    pub execute_script: String,
+    /// 実行計画表示（既定: `F9`）
+    pub explain_plan: String,
+    /// SQL 整形（既定: `Ctrl+Shift+F`）
+    pub format_sql: String,
+    /// 行コメントトグル（既定: `Ctrl+/`）
+    pub toggle_comment: String,
+    /// 検索バーを開く（既定: `Ctrl+F`）
+    pub find: String,
+    /// 置換バーを開く（既定: `Ctrl+H`）
+    pub replace: String,
+    /// オブジェクトブラウザ表示切替（既定: `F8`）
+    pub toggle_browser: String,
+    /// 設定ダイアログを開く（既定: `Ctrl+,`）
+    pub open_settings: String,
+}
+
+impl Default for KeymapConfig {
+    fn default() -> Self {
+        Self {
+            execute_sql: "F5".to_string(),
+            execute_script: "Ctrl+Shift+Enter".to_string(),
+            explain_plan: "F9".to_string(),
+            format_sql: "Ctrl+Shift+F".to_string(),
+            toggle_comment: "Ctrl+/".to_string(),
+            find: "Ctrl+F".to_string(),
+            replace: "Ctrl+H".to_string(),
+            toggle_browser: "F8".to_string(),
+            open_settings: "Ctrl+,".to_string(),
+        }
+    }
+}
+
+/// `themes/*.toml` から読み込む外部カスタムカラーテーマ定義。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomThemeFile {
+    /// テーマ表示名
+    pub name: String,
+    /// ダークベースかライトベースか
+    pub dark_mode: bool,
+    /// エディタ背景色（`#RRGGBB`）
+    pub editor_bg: Option<String>,
+    /// ガター背景色
+    pub editor_gutter_bg: Option<String>,
+    /// ガター文字色
+    pub editor_gutter_fg: Option<String>,
+    /// SQL キーワード色
+    pub keyword: Option<String>,
+    /// 文字列リテラル色
+    pub string_lit: Option<String>,
+    /// 数値リテラル色
+    pub number_lit: Option<String>,
+    /// コメント色
+    pub comment: Option<String>,
+    /// バインド変数色
+    pub bind_var: Option<String>,
+    /// 演算子・記号色
+    pub operator: Option<String>,
+    /// 通常識別子・本文文字色
+    pub identifier: Option<String>,
+    /// NULL 表示色
+    pub null_fg: Option<String>,
+    /// グリッド選択セル背景色
+    pub grid_selected_bg: Option<String>,
+}
+
 /// `config.toml` に保存するアプリケーション全体設定。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -293,6 +367,8 @@ pub struct AppConfig {
     pub default_line_ending: String,
     /// ダークテーマ有効フラグ
     pub dark_mode: bool,
+    /// 外部カスタムテーマ名（`themes/<name>.toml`。空なら既定ライト/ダーク）
+    pub theme_name: String,
     /// エディタのフォントサイズ
     pub font_size: f32,
     /// 大量レコード取得時の初期フェッチ上限行数（デフォルト 1,000 行）
@@ -307,6 +383,8 @@ pub struct AppConfig {
     pub collapse_production_connections: bool,
     /// SQL 実行ログを日別ファイルへ自動追記保存するか
     pub auto_save_log: bool,
+    /// ショートカットキー割り当て設定（`[keymap]`）
+    pub keymap: KeymapConfig,
 }
 
 impl Default for AppConfig {
@@ -315,6 +393,7 @@ impl Default for AppConfig {
             default_encoding: "utf-8".to_string(),
             default_line_ending: "crlf".to_string(),
             dark_mode: false,
+            theme_name: String::new(),
             font_size: 13.5,
             default_fetch_limit: 1000,
             date_format: "YYYY-MM-DD HH:MM:SS".to_string(),
@@ -322,6 +401,7 @@ impl Default for AppConfig {
             confirm_where_less_dml: true,
             collapse_production_connections: true,
             auto_save_log: false,
+            keymap: KeymapConfig::default(),
         }
     }
 }
@@ -510,6 +590,67 @@ impl StoragePaths {
     /// SQL ライブラリディレクトリ（`%APPDATA%\QuQuSQL\sql_lib`）のパスを返す。
     pub fn sql_lib_dir(&self) -> PathBuf {
         self.config_dir.join("sql_lib")
+    }
+
+    /// 外部カスタムテーマディレクトリ（`%APPDATA%\QuQuSQL\themes`）のパスを返す。
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_dir.join("themes")
+    }
+
+    /// `themes/*.toml` に配置されたカスタムテーマ名（拡張子除く）一覧を返す。
+    pub fn list_theme_names(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.themes_dir()) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("toml")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                names.push(stem.to_string());
+            }
+        }
+        names.sort();
+        names
+    }
+
+    /// 指定名の外部カスタムテーマ（`themes/<name>.toml`）を読み込む。
+    pub fn load_custom_theme(&self, name: &str) -> Option<CustomThemeFile> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let path = self.themes_dir().join(format!("{trimmed}.toml"));
+        let content = fs::read_to_string(path).ok()?;
+        toml::from_str(&content).ok()
+    }
+
+    /// 編集ベースとなるサンプルテーマ（`themes/nord_sample.toml`）を書き出す。
+    pub fn save_sample_theme(&self) -> std::io::Result<PathBuf> {
+        let dir = self.themes_dir();
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("nord_sample.toml");
+        let sample = CustomThemeFile {
+            name: "Nord Sample".to_string(),
+            dark_mode: true,
+            editor_bg: Some("#2E3440".to_string()),
+            editor_gutter_bg: Some("#262B35".to_string()),
+            editor_gutter_fg: Some("#7B88A1".to_string()),
+            keyword: Some("#81A1C1".to_string()),
+            string_lit: Some("#A3BE8C".to_string()),
+            number_lit: Some("#B48EAD".to_string()),
+            comment: Some("#616E88".to_string()),
+            bind_var: Some("#EBCB8B".to_string()),
+            operator: Some("#88C0D0".to_string()),
+            identifier: Some("#ECEFF4".to_string()),
+            null_fg: Some("#6F7A8F".to_string()),
+            grid_selected_bg: Some("#434C5E".to_string()),
+        };
+        let text = toml::to_string_pretty(&sample)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        fs::write(&path, text)?;
+        Ok(path)
     }
 
     /// 自動ログ保存用ディレクトリ（`%LOCALAPPDATA%\QuQuSQL\logs`）のパスを返す。

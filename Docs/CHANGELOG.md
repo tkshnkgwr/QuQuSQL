@@ -8,6 +8,26 @@
 
 ---
 
+## [0.1.0-beta] - 2026-12-02
+
+### Added (Phase 4: 運用強化・拡張 — 全計画フェーズ完了・ベータ版リリース)
+- **DB 内 Grep (`ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui`, `ququ-app`)**:
+  - Oracle（`ALL_OBJECTS` / `ALL_TAB_COMMENTS` / `ALL_TAB_COLUMNS` / `ALL_COL_COMMENTS` / `ALL_SOURCE` 行番号付き）および SQLite（`sqlite_master` 定義ソース＋全テーブルカラム名）のキーワード横断検索機能を追加。
+  - 下部ペイン「DB Grep」タブから一致一覧を閲覧し、オブジェクト名挿入および DDL 取得へ即遷移可能。
+- **転置表示（単票ビューモード）(`ququ-ui`)**:
+  - 読み取り専用結果グリッドおよびテーブル直接編集グリッド双方に「📋 単票ビュー」トグルを追加。
+  - 前後レコード移動、縦 1 列フォームでの閲覧・直接編集・`NULL` 設定・詳細/LOB エディタ起動に対応。
+- **長文テキスト・LOB 編集ダイアログ (`ququ-ui`)**:
+  - 長文・CLOB / JSON / XML のマルチラインポップアップ編集（文字数・行数・バイト数表示、JSON 自動整形、コピー、`NULL` 設定）を追加。
+  - BLOB セルの 16 進ダンプ＋ASCII プレビュー、ファイルからのインポート／ファイルへのエクスポートに対応。
+- **編集可能判定の高度化 (`ququ-core`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui`)**:
+  - Oracle の仮想列（`ALL_TAB_COLS.VIRTUAL_COLUMN = 'YES'`）および更新可能ビュー（`ALL_UPDATABLE_COLUMNS`）、SQLite の生成列（`PRAGMA table_xinfo`）を自動検出し、読み取り専用列（`[RO]` バッジ表示＋編集ブロック）として保護。
+- **外部テーマ＆キーマップカスタマイズ (`ququ-core`, `ququ-ui`, `ququ-app`)**:
+  - `themes/*.toml` の外部カスタムカラーテーマ読込・設定画面選択・サンプルテーマ生成（`nord_sample.toml`）を追加。
+  - `config.toml` `[keymap]` による主要ショートカットの動的パース＆再割当（設定ダイアログ編集対応）を実装。
+
+---
+
 ## [0.0.7-alpha] - 2026-12-02
 
 ### Added (Phase 1〜2 補完＆実用性強化・Phase 3 OSqlEdit 高度化)

@@ -195,6 +195,23 @@ impl ObjectDetailTab {
     }
 }
 
+/// DB 内 Grep（ソース・テーブル/カラム名・コメント横断検索）の 1 件分のヒット結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbGrepHit {
+    /// 所有スキーマ名
+    pub owner: String,
+    /// 対象オブジェクト名（テーブル・ビュー・プロシージャ等）
+    pub object_name: String,
+    /// オブジェクト種別（`TABLE` / `VIEW` / `TRIGGER` / `PACKAGE BODY` 等）
+    pub object_type: String,
+    /// ヒット分類（`OBJECT` / `COLUMN` / `COMMENT` / `SOURCE` 等）
+    pub category: String,
+    /// ソース内ヒット時の行番号（該当なしは `None`）
+    pub line_no: Option<usize>,
+    /// マッチしたテキスト抜粋
+    pub matched_text: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

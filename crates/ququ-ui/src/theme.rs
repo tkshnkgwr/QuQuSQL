@@ -1,7 +1,7 @@
 //! アプリ全体の配色テーマ（ライト / ダーク）および環境区分カラー定義モジュール。
 
 use egui::{Color32, Visuals};
-use ququ_core::{ConnectionProfile, EnvironmentTier};
+use ququ_core::{ConnectionProfile, CustomThemeFile, EnvironmentTier};
 
 /// SQL シンタックスハイライト、エディタ、グリッド、ログで使用する配色セット。
 #[derive(Debug, Clone)]
@@ -92,6 +92,37 @@ impl AppTheme {
     /// ダークモードフラグに応じたテーマを返す。
     pub fn for_mode(dark: bool) -> Self {
         if dark { Self::dark() } else { Self::light() }
+    }
+
+    /// 外部 TOML テーマ定義（`themes/*.toml`）を既定テーマへ上書き適用して構築する。
+    pub fn from_custom(custom: &CustomThemeFile) -> Self {
+        let mut t = Self::for_mode(custom.dark_mode);
+        let apply = |slot: &mut Color32, hex: &Option<String>| {
+            if let Some(h) = hex {
+                *slot = parse_hex_color(h, *slot);
+            }
+        };
+        apply(&mut t.editor_bg, &custom.editor_bg);
+        apply(&mut t.editor_gutter_bg, &custom.editor_gutter_bg);
+        apply(&mut t.editor_gutter_fg, &custom.editor_gutter_fg);
+        apply(&mut t.keyword, &custom.keyword);
+        apply(&mut t.string_lit, &custom.string_lit);
+        apply(&mut t.number_lit, &custom.number_lit);
+        apply(&mut t.comment, &custom.comment);
+        apply(&mut t.bind_var, &custom.bind_var);
+        apply(&mut t.operator, &custom.operator);
+        apply(&mut t.identifier, &custom.identifier);
+        apply(&mut t.null_fg, &custom.null_fg);
+        apply(&mut t.grid_selected_bg, &custom.grid_selected_bg);
+        t
+    }
+
+    /// 外部カスタムテーマが存在すればそれを適用し、なければ既定ライト/ダークを返す。
+    pub fn resolve(dark_mode: bool, custom: Option<&CustomThemeFile>) -> Self {
+        match custom {
+            Some(c) => Self::from_custom(c),
+            None => Self::for_mode(dark_mode),
+        }
     }
 
     /// `egui::Context` のビジュアル設定へテーマを適用する。

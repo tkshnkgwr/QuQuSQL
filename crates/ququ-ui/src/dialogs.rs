@@ -739,6 +739,47 @@ pub fn render_settings_dialog(
                             ui.checkbox(&mut state.config.dark_mode, "ダークテーマを有効にする");
                             ui.end_row();
 
+                            ui.label("外部カスタムテーマ:");
+                            ui.horizontal(|ui| {
+                                let selected_label = if state.config.theme_name.is_empty() {
+                                    "(既定テーマ)".to_string()
+                                } else {
+                                    state.config.theme_name.clone()
+                                };
+                                let prev_theme = state.config.theme_name.clone();
+                                egui::ComboBox::from_id_salt("settings_custom_theme_combo")
+                                    .selected_text(selected_label)
+                                    .width(150.0)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut state.config.theme_name,
+                                            String::new(),
+                                            "(既定テーマ)",
+                                        );
+                                        for name in &state.available_themes {
+                                            ui.selectable_value(
+                                                &mut state.config.theme_name,
+                                                name.clone(),
+                                                name,
+                                            );
+                                        }
+                                    });
+                                if state.config.theme_name != prev_theme {
+                                    actions.push(AppAction::ReloadThemes);
+                                }
+                                if ui.small_button("再読込").clicked() {
+                                    actions.push(AppAction::ReloadThemes);
+                                }
+                                if ui
+                                    .small_button("サンプル生成")
+                                    .on_hover_text("themes/nord_sample.toml を生成します")
+                                    .clicked()
+                                {
+                                    actions.push(AppAction::GenerateSampleTheme);
+                                }
+                            });
+                            ui.end_row();
+
                             ui.label("エディタフォントサイズ:");
                             ui.add(
                                 egui::DragValue::new(&mut state.config.font_size)
@@ -873,6 +914,36 @@ pub fn render_settings_dialog(
                         &mut state.config.auto_save_log,
                         "SQL 実行ログを日別ファイルへ自動追記保存する (%LOCALAPPDATA%\\QuQuSQL\\logs)",
                     );
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.heading("キーマップ ([keymap])");
+                    ui.label(
+                        RichText::new("例: F5, F8, F9, Ctrl+Enter, Ctrl+Shift+F, Ctrl+/, Ctrl+,")
+                            .small()
+                            .color(Color32::GRAY),
+                    );
+                    egui::Grid::new("settings_keymap_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 4.0])
+                        .show(ui, |ui| {
+                            let km = &mut state.config.keymap;
+                            for (label, slot) in [
+                                ("SQL 実行:", &mut km.execute_sql),
+                                ("スクリプト全実行:", &mut km.execute_script),
+                                ("実行計画:", &mut km.explain_plan),
+                                ("SQL 整形:", &mut km.format_sql),
+                                ("行コメント切替:", &mut km.toggle_comment),
+                                ("検索:", &mut km.find),
+                                ("置換:", &mut km.replace),
+                                ("ブラウザ表示切替:", &mut km.toggle_browser),
+                                ("設定を開く:", &mut km.open_settings),
+                            ] {
+                                ui.label(label);
+                                ui.add(egui::TextEdit::singleline(slot).desired_width(170.0));
+                                ui.end_row();
+                            }
+                        });
                 });
 
             ui.separator();

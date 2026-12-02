@@ -693,6 +693,12 @@ fn render_left_area(
                     format!("実行履歴 ({})", state.query_history.len()),
                 );
                 ui.selectable_value(&mut state.bottom_tab, BottomTab::SqlLib, "SQLライブラリ");
+                let grep_label = if state.db_grep_hits.is_empty() {
+                    "DB Grep".to_string()
+                } else {
+                    format!("DB Grep ({})", state.db_grep_hits.len())
+                };
+                ui.selectable_value(&mut state.bottom_tab, BottomTab::DbGrep, grep_label);
             });
             ui.separator();
 
@@ -702,6 +708,7 @@ fn render_left_area(
                 BottomTab::Explain => render_explain_pane(ui, state, theme),
                 BottomTab::History => render_history_pane(ui, state, theme, actions),
                 BottomTab::SqlLib => render_sql_lib_pane(ui, state, theme, actions),
+                BottomTab::DbGrep => render_db_grep_pane(ui, state, theme, actions),
             }
         },
     );
@@ -1304,6 +1311,131 @@ fn render_sql_lib_nodes(
     }
 }
 
+/// 左下ペイン：DB 内 Grep タブ（ソース・テーブル/カラム名・コメント横断検索）を描画する。
+fn render_db_grep_pane(
+    ui: &mut Ui,
+    state: &mut UiState,
+    theme: &AppTheme,
+    actions: &mut Vec<AppAction>,
+) {
+    let connected = state.active_profile.is_some();
+    let mut trigger_search = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("キーワード:").small());
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut state.db_grep_keyword)
+                .desired_width(240.0)
+                .hint_text("テーブル名・カラム名・ソース内を検索..."),
+        );
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            trigger_search = true;
+        }
+        if ui
+            .add_enabled(
+                connected && !state.busy && !state.db_grep_keyword.trim().is_empty(),
+                egui::Button::new("🔍 検索"),
+            )
+            .clicked()
+        {
+            trigger_search = true;
+        }
+        if !state.db_grep_hits.is_empty() && ui.small_button("クリア").clicked() {
+            state.db_grep_hits.clear();
+        }
+        ui.label(
+            RichText::new(format!(
+                "対象スキーマ: {}",
+                if state.selected_owner.is_empty() {
+                    "(全体)"
+                } else {
+                    &state.selected_owner
+                }
+            ))
+            .small()
+            .color(theme.null_fg),
+        );
+    });
+
+    if trigger_search && connected && !state.busy && !state.db_grep_keyword.trim().is_empty() {
+        actions.push(AppAction::DbGrep {
+            owner: state.selected_owner.clone(),
+            keyword: state.db_grep_keyword.trim().to_string(),
+        });
+    }
+
+    ui.separator();
+
+    if state.db_grep_hits.is_empty() {
+        ui.label(
+            RichText::new("検索キーワードを入力して「🔍 検索」を押すと、ソース・テーブル・カラム・コメントを横断検索します。")
+                .small()
+                .color(theme.null_fg),
+        );
+        return;
+    }
+
+    let mut load_ddl: Option<(String, ququ_core::ObjectType, String)> = None;
+    let mut insert_name: Option<String> = None;
+
+    egui_extras::TableBuilder::new(ui)
+        .id_salt("db_grep_result_table")
+        .striped(true)
+        .resizable(true)
+        .cell_layout(egui::Layout::left_to_right(Align::Center))
+        .column(egui_extras::Column::initial(75.0).at_least(50.0).clip(true))
+        .column(egui_extras::Column::initial(90.0).at_least(55.0).clip(true))
+        .column(egui_extras::Column::initial(145.0).at_least(70.0).clip(true))
+        .column(egui_extras::Column::exact(48.0))
+        .column(egui_extras::Column::remainder().at_least(120.0).clip(true))
+        .column(egui_extras::Column::exact(105.0))
+        .header(22.0, |mut h| {
+            h.col(|ui| { ui.strong("区分"); });
+            h.col(|ui| { ui.strong("種別"); });
+            h.col(|ui| { ui.strong("オブジェクト名"); });
+            h.col(|ui| { ui.strong("行"); });
+            h.col(|ui| { ui.strong("一致内容"); });
+            h.col(|ui| { ui.strong("操作"); });
+        })
+        .body(|body| {
+            body.rows(22.0, state.db_grep_hits.len(), |mut row| {
+                let hit = &state.db_grep_hits[row.index()];
+                row.col(|ui| { ui.label(RichText::new(&hit.category).small()); });
+                row.col(|ui| { ui.label(RichText::new(&hit.object_type).small()); });
+                row.col(|ui| { ui.strong(&hit.object_name); });
+                row.col(|ui| {
+                    if let Some(ln) = hit.line_no {
+                        ui.label(RichText::new(ln.to_string()).small());
+                    }
+                });
+                row.col(|ui| { ui.label(RichText::new(&hit.matched_text).monospace().small()); });
+                row.col(|ui| {
+                    if ui.small_button("挿入").clicked() {
+                        insert_name = Some(hit.object_name.clone());
+                    }
+                    if ui.small_button("DDL").clicked() {
+                        load_ddl = Some((
+                            hit.owner.clone(),
+                            ququ_core::ObjectType::from_db_str(&hit.object_type),
+                            hit.object_name.clone(),
+                        ));
+                    }
+                });
+            });
+        });
+
+    if let Some(name) = insert_name {
+        state.insert_into_active_editor(&name);
+        state.status_notice = Some(format!("「{name}」をエディタへ挿入しました。"));
+    }
+    if let Some((owner, object_type, name)) = load_ddl {
+        actions.push(AppAction::LoadDdl {
+            owner,
+            object_type,
+            name,
+        });
+    }
+}
+
 /// 実行ログ一覧をクリップボードコピー用のテキストへ整形する。
 fn format_logs_text(logs: &[ququ_core::QueryLogEntry]) -> String {
     let mut out = String::new();
@@ -1368,7 +1500,57 @@ fn render_right_area(
     );
 }
 
-/// グローバルショートカットキー（F5 / Ctrl+Enter / Ctrl+Shift+Enter / Esc / F9 / Ctrl+Shift+F / Ctrl+/ / Ctrl+F / Ctrl+H / Ctrl+N/O/S / Ctrl+, / F8）を処理する。
+/// `config.toml` `[keymap]` の文字列（例: `"F5"`, `"Ctrl+Shift+F"`, `"Ctrl+,"`）を `(Modifiers, Key)` へパースする。
+pub fn parse_key_binding(spec: &str) -> Option<(Modifiers, Key)> {
+    let mut mods = Modifiers::NONE;
+    let mut key: Option<Key> = None;
+    for part in spec.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "cmd" | "command" => mods |= Modifiers::CTRL,
+            "shift" => mods |= Modifiers::SHIFT,
+            "alt" | "option" => mods |= Modifiers::ALT,
+            "enter" | "return" => key = Some(Key::Enter),
+            "esc" | "escape" => key = Some(Key::Escape),
+            "space" => key = Some(Key::Space),
+            "tab" => key = Some(Key::Tab),
+            "/" | "slash" => key = Some(Key::Slash),
+            "," | "comma" => key = Some(Key::Comma),
+            "." | "period" => key = Some(Key::Period),
+            "f1" => key = Some(Key::F1),
+            "f2" => key = Some(Key::F2),
+            "f3" => key = Some(Key::F3),
+            "f4" => key = Some(Key::F4),
+            "f5" => key = Some(Key::F5),
+            "f6" => key = Some(Key::F6),
+            "f7" => key = Some(Key::F7),
+            "f8" => key = Some(Key::F8),
+            "f9" => key = Some(Key::F9),
+            "f10" => key = Some(Key::F10),
+            "f11" => key = Some(Key::F11),
+            "f12" => key = Some(Key::F12),
+            other => {
+                if other.len() == 1
+                    && let Some(k) = Key::from_name(&other.to_ascii_uppercase())
+                {
+                    key = Some(k);
+                }
+            }
+        }
+    }
+    key.map(|k| (mods, k))
+}
+
+/// 指定キーバインド文字列（不正時はフォールバック）を `InputState` から消費判定する。
+fn consume_binding(i: &mut egui::InputState, spec: &str, fallback: (Modifiers, Key)) -> bool {
+    let (mods, key) = parse_key_binding(spec).unwrap_or(fallback);
+    if mods == Modifiers::NONE {
+        i.key_pressed(key)
+    } else {
+        i.consume_key(mods, key)
+    }
+}
+
+/// グローバルショートカットキー（`config.toml` `[keymap]` 準拠）を処理する。
 fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<AppAction>) {
     if state.confirm_modal.is_some()
         || state.login_dialog.open
@@ -1379,6 +1561,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
         return;
     }
 
+    let km = state.config.keymap.clone();
     let (
         exec_script_pressed,
         exec_pressed,
@@ -1394,19 +1577,21 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
         open_settings,
         toggle_browser,
     ) = ctx.input_mut(|i| {
-        let exec_script = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Enter);
-        let exec = i.key_pressed(Key::F5) || i.consume_key(Modifiers::CTRL, Key::Enter);
+        let exec_script =
+            consume_binding(i, &km.execute_script, (Modifiers::CTRL | Modifiers::SHIFT, Key::Enter));
+        let exec = consume_binding(i, &km.execute_sql, (Modifiers::NONE, Key::F5))
+            || i.consume_key(Modifiers::CTRL, Key::Enter);
         let cancel = state.busy && i.key_pressed(Key::Escape);
-        let explain = i.key_pressed(Key::F9);
-        let fmt = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::F);
-        let cmt = i.consume_key(Modifiers::CTRL, Key::Slash);
-        let find = i.consume_key(Modifiers::CTRL, Key::F);
-        let repl = i.consume_key(Modifiers::CTRL, Key::H);
+        let explain = consume_binding(i, &km.explain_plan, (Modifiers::NONE, Key::F9));
+        let fmt = consume_binding(i, &km.format_sql, (Modifiers::CTRL | Modifiers::SHIFT, Key::F));
+        let cmt = consume_binding(i, &km.toggle_comment, (Modifiers::CTRL, Key::Slash));
+        let find = consume_binding(i, &km.find, (Modifiers::CTRL, Key::F));
+        let repl = consume_binding(i, &km.replace, (Modifiers::CTRL, Key::H));
         let new_t = i.consume_key(Modifiers::CTRL, Key::N);
         let open_f = i.consume_key(Modifiers::CTRL, Key::O);
         let save_f = i.consume_key(Modifiers::CTRL, Key::S);
-        let settings = i.consume_key(Modifiers::CTRL, Key::Comma);
-        let tog_b = i.key_pressed(Key::F8);
+        let settings = consume_binding(i, &km.open_settings, (Modifiers::CTRL, Key::Comma));
+        let tog_b = consume_binding(i, &km.toggle_browser, (Modifiers::NONE, Key::F8));
         (
             exec_script,
             exec,
@@ -2131,5 +2316,23 @@ mod tests {
             extract_error_location(r#"near "bad_tok": syntax error"#, sql),
             Some((3, 7))
         );
+    }
+
+    #[test]
+    fn parses_custom_keymap_bindings() {
+        assert_eq!(parse_key_binding("F5"), Some((Modifiers::NONE, Key::F5)));
+        assert_eq!(
+            parse_key_binding("Ctrl+Shift+F"),
+            Some((Modifiers::CTRL | Modifiers::SHIFT, Key::F))
+        );
+        assert_eq!(
+            parse_key_binding("Ctrl+,"),
+            Some((Modifiers::CTRL, Key::Comma))
+        );
+        assert_eq!(
+            parse_key_binding("Ctrl+/"),
+            Some((Modifiers::CTRL, Key::Slash))
+        );
+        assert_eq!(parse_key_binding("invalid-key"), None);
     }
 }

@@ -6,7 +6,7 @@
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg)](https://www.rust-lang.org)
-[![Version](https://img.shields.io/badge/version-v0.0.7--alpha-brightgreen.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-v0.1.0--beta-brightgreen.svg)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://github.com/tkshnkgwr/QuQuSQL)
 
 </div>
@@ -22,7 +22,7 @@
 * **開発体制**:
   Rust による設計・実装は、AI（Gemini）と協働しながら進めています。
 * **現在のステータス**:
-  現在はアルファ版（`v0.0.7-alpha`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、および Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）が実装済みです。
+  現在はベータ版（`v0.1.0-beta`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）、および Phase 4（DB 内 Grep・単票ビュー・長文/LOB 編集ダイアログ・更新可能ビュー/仮想列判定・外部テーマ＆キーマップカスタマイズ）の全計画フェーズが実装済みです。
 * **Pure Rust & 安全第一**:
   Oracle Instant Client を必要としない Pure Rust 接続（`oracle-rs`）と SQLite（`rusqlite` bundled）を採用し、パスワード非保存・手動トランザクション徹底・本番環境ガードを標準で備えています。
 
@@ -118,7 +118,7 @@ graph TD
 
 ### インストール (`cargo install`)
 
-ビルド済みバイナリ（`ququ-app.exe`）を `%USERPROFILE%\.cargo\bin` にインストールします。インストール後はどのディレクトリからでも `ququ-app` コマンドで起動できます。
+ビルド済みバイナリ（`QuQuSQL.exe`）を `%USERPROFILE%\.cargo\bin` にインストールします。インストール後はどのディレクトリからでも `QuQuSQL` コマンドで起動できます。
 
 ```powershell
 # ローカルリポジトリからインストール
@@ -127,14 +127,14 @@ cargo install --path crates/ququ-app
 # GitHub (最新 main) から直接インストール
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app
 
-# バージョンタグを指定してインストール（例: v0.0.7-alpha）
-cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.0.7-alpha ququ-app
+# バージョンタグを指定してインストール（例: v0.1.0-beta）
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.0-beta ququ-app
 
 # 既存インストールを最新版へ上書き更新
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app --force
 
 # 起動
-ququ-app
+QuQuSQL
 
 # アンインストール
 cargo uninstall ququ-app
@@ -153,7 +153,7 @@ cargo build --workspace
 # アプリケーションの起動（ハイブリッド最適化プロファイルによりデバッグ時も軽快に動作）
 cargo run -p ququ-app
 
-# リリース用単一バイナリのビルド（target/release/ququ-app.exe）
+# リリース用単一バイナリのビルド（target/release/QuQuSQL.exe）
 cargo build -p ququ-app --release
 ```
 

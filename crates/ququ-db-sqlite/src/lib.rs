@@ -8,9 +8,9 @@
 use anyhow::{Context, Result};
 use compact_str::CompactString;
 use ququ_core::{
-    CellValue, ColumnDetail, ColumnMeta, ConstraintDetail, EditableTableData, IndexDetail,
-    ObjectType, ParameterizedDml, PrivilegeDetail, ResultSet, RowKey, SchemaObject, SqlDialect,
-    TriggerDetail, quote_identifier,
+    CellValue, ColumnDetail, ColumnMeta, ConstraintDetail, DbGrepHit, EditableTableData,
+    IndexDetail, ObjectType, ParameterizedDml, PrivilegeDetail, ResultSet, RowKey, SchemaObject,
+    SqlDialect, TriggerDetail, quote_identifier,
 };
 use ququ_db::DbSession;
 use rusqlite::{Connection, types::ValueRef};
@@ -475,6 +475,73 @@ impl DbSession for SqliteSession {
         Ok(out)
     }
 
+    fn grep_database(&mut self, owner: &str, keyword: &str) -> Result<Vec<DbGrepHit>> {
+        let needle = keyword.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let owner_label = if owner.trim().is_empty() {
+            "main".to_string()
+        } else {
+            owner.to_string()
+        };
+
+        let mut stmt = self.conn.prepare(
+            "SELECT type, name, COALESCE(sql, '') FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )?;
+        let entries: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut hits = Vec::new();
+        for (obj_type, name, sql_body) in entries {
+            let ty_upper = obj_type.to_ascii_uppercase();
+            if name.to_ascii_lowercase().contains(&needle) {
+                hits.push(DbGrepHit {
+                    owner: owner_label.clone(),
+                    object_name: name.clone(),
+                    object_type: ty_upper.clone(),
+                    category: "OBJECT".to_string(),
+                    line_no: None,
+                    matched_text: name.clone(),
+                });
+            }
+            for (idx, line) in sql_body.lines().enumerate() {
+                if line.to_ascii_lowercase().contains(&needle) {
+                    hits.push(DbGrepHit {
+                        owner: owner_label.clone(),
+                        object_name: name.clone(),
+                        object_type: ty_upper.clone(),
+                        category: "SOURCE".to_string(),
+                        line_no: Some(idx + 1),
+                        matched_text: line.trim().to_string(),
+                    });
+                }
+            }
+            if ty_upper == "TABLE" || ty_upper == "VIEW" {
+                if let Ok(cols) = self.list_columns(&owner_label, &name) {
+                    for col in cols {
+                        if col.name.to_ascii_lowercase().contains(&needle) {
+                            hits.push(DbGrepHit {
+                                owner: owner_label.clone(),
+                                object_name: name.clone(),
+                                object_type: ty_upper.clone(),
+                                category: "COLUMN".to_string(),
+                                line_no: None,
+                                matched_text: format!("{}.{} ({})", name, col.name, col.data_type),
+                            });
+                        }
+                    }
+                }
+            }
+            if hits.len() >= 500 {
+                break;
+            }
+        }
+        Ok(hits)
+    }
+
     fn load_table_for_edit(
         &mut self,
         owner: &str,
@@ -509,13 +576,33 @@ impl DbSession for SqliteSession {
         let exec_sql = if use_rowid { rowid_sql } else { fallback_sql };
 
         let col_details = self.list_columns(owner, table_name).unwrap_or_default();
+        // PRAGMA table_xinfo で生成列（hidden == 2: VIRTUAL, hidden == 3: STORED）を読み取り専用として検出する
+        let generated_cols: std::collections::HashSet<String> = {
+            let esc = table_name.replace('"', "\"\"");
+            let xinfo_sql = format!("PRAGMA table_xinfo(\"{esc}\")");
+            let mut set = std::collections::HashSet::new();
+            if let Ok(mut xstmt) = self.conn.prepare(&xinfo_sql)
+                && let Ok(xrows) = xstmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(1)?, r.get::<_, i64>(6)?))
+                })
+            {
+                for item in xrows.flatten() {
+                    if item.1 == 2 || item.1 == 3 {
+                        set.insert(item.0.to_ascii_lowercase());
+                    }
+                }
+            }
+            set
+        };
         let mut stmt = self.conn.prepare(&exec_sql)?;
         let total_cols = stmt.column_count();
         let mut columns = Vec::with_capacity(total_cols.saturating_sub(1));
+        let mut col_editable = Vec::with_capacity(total_cols.saturating_sub(1));
         for col_name in stmt.column_names().into_iter().skip(1) {
             let matched = col_details
                 .iter()
                 .find(|d| d.name.eq_ignore_ascii_case(col_name));
+            col_editable.push(use_rowid && !generated_cols.contains(&col_name.to_ascii_lowercase()));
             columns.push(ColumnMeta {
                 name: CompactString::from(col_name),
                 data_type: CompactString::from(
@@ -575,6 +662,7 @@ impl DbSession for SqliteSession {
             where_clause: where_clause.to_string(),
             order_by: order_by.to_string(),
             columns,
+            col_editable,
             row_keys,
             result: rs,
         })
@@ -911,6 +999,21 @@ mod tests {
             .unwrap();
         assert!(plan.contains("QUERY PLAN"));
         assert!(plan.contains("child"));
+
+        // DB 内 Grep（テーブル・カラム・トリガソース横断検索）
+        let hits = sess.grep_database("main", "parent_id").unwrap();
+        assert!(hits.iter().any(|h| h.category == "COLUMN" && h.object_name == "child"));
+        assert!(hits.iter().any(|h| h.category == "SOURCE" && h.object_name == "child"));
+
+        // 生成列（VIRTUAL column）の自動読み取り専用判定
+        sess.execute_ddl(
+            "CREATE TABLE calc (id INTEGER PRIMARY KEY, price INTEGER, total INTEGER GENERATED ALWAYS AS (price * 2) VIRTUAL)",
+        )
+        .unwrap();
+        let calc_tbl = sess.load_table_for_edit("main", "calc", "", "", 50).unwrap();
+        assert!(calc_tbl.is_col_editable(0));
+        assert!(calc_tbl.is_col_editable(1));
+        assert!(!calc_tbl.is_col_editable(2));
 
         // キャンセルフラグによるフェッチ中断確認
         let flag = Arc::new(AtomicBool::new(true));

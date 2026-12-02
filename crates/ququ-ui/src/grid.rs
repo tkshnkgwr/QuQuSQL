@@ -295,6 +295,17 @@ fn render_readonly_result_grid(
             });
 
             if ui
+                .selectable_label(state.grid_view.transposed_mode, "📋 単票ビュー")
+                .on_hover_text("1 レコードを縦 1 列で閲覧する転置表示モードを切り替えます")
+                .clicked()
+            {
+                state.grid_view.transposed_mode = !state.grid_view.transposed_mode;
+                if let Some((r, _)) = state.selected_cell {
+                    state.grid_view.transposed_row = r;
+                }
+            }
+
+            if ui
                 .selectable_label(state.grid_view.search_open, "🔍 検索(F3)")
                 .clicked()
             {
@@ -405,6 +416,27 @@ fn render_readonly_result_grid(
 
     let disp_row_count = filtered_rows.len();
     let disp_col_count = visible_cols.len();
+
+    // 転置表示（単票ビューモード）が有効な場合は縦 1 列表示へ切り替え
+    if state.grid_view.transposed_mode {
+        render_readonly_transposed_view(
+            ui,
+            rs,
+            &filtered_rows,
+            &visible_cols,
+            &mut state.grid_view,
+            &state.config.date_format,
+            theme,
+            &mut notice,
+        );
+        if state.grid_view.lob_editor.open {
+            let _ = render_lob_editor_dialog(ui.ctx(), &mut state.grid_view.lob_editor, &mut notice);
+        }
+        if let Some(n) = notice {
+            state.status_notice = Some(n);
+        }
+        return;
+    }
 
     // キーボード操作（矢印 / Ctrl+矢印 / Shift+矢印 / Tab / Enter / Home / End / F3 / Shift+F3 / Ctrl+C）
     let mut copy_text: Option<String> = None;
@@ -1164,6 +1196,17 @@ fn render_grid_editor(
             });
 
             if ui
+                .selectable_label(state.grid_view.transposed_mode, "📋 単票ビュー")
+                .on_hover_text("1 レコードを縦 1 列で閲覧する転置表示モードを切り替えます")
+                .clicked()
+            {
+                state.grid_view.transposed_mode = !state.grid_view.transposed_mode;
+                if let Some((r, _)) = state.selected_cell {
+                    state.grid_view.transposed_row = r;
+                }
+            }
+
+            if ui
                 .selectable_label(state.grid_view.search_open, "🔍 検索(F3)")
                 .clicked()
             {
@@ -1279,6 +1322,45 @@ fn render_grid_editor(
     let mut copy_text: Option<String> = None;
     let display_rows = ge.patch.display_rows();
     let col_count = ge.table.columns.len();
+
+    // 転置表示（単票ビューモード）が有効な場合は縦 1 列フォームで直接編集する
+    if state.grid_view.transposed_mode {
+        if let Some((r, _)) = ge.selection_focus
+            && state.grid_view.transposed_row >= display_rows.len()
+        {
+            state.grid_view.transposed_row = r;
+        }
+        render_editor_transposed_view(
+            ui,
+            &mut ge,
+            &display_rows,
+            &mut state.grid_view,
+            can_write_grid,
+            &state.config.date_format,
+            theme,
+            &mut notice,
+        );
+        if state.grid_view.lob_editor.open
+            && let Some(new_val) =
+                render_lob_editor_dialog(ui.ctx(), &mut state.grid_view.lob_editor, &mut notice)
+        {
+            let lr = state.grid_view.lob_editor.logical_row;
+            let c = state.grid_view.lob_editor.col;
+            if ge.table.is_col_editable(c) {
+                ge.patch.set_cell(&ge.table, lr, c, new_val);
+            }
+        }
+        if let Some(modal) = pending_confirm {
+            state.confirm_modal = Some(modal);
+        }
+        if let Some(n) = notice {
+            state.status_notice = Some(n);
+        }
+        if keep_editor {
+            state.grid_editor = Some(ge);
+        }
+        return;
+    }
 
     let ed_search_matches = if !state.grid_view.search_query.is_empty() {
         find_editor_search_matches(
@@ -1476,6 +1558,7 @@ fn render_grid_editor(
     let mut selection_event: Option<SelectionEvent> = None;
     let mut dbl_clicked_cell: Option<(usize, usize)> = None;
     let mut ctx_set_null: Option<(usize, usize, usize, usize)> = None;
+    let mut ctx_open_lob: Option<(usize, usize, bool)> = None;
     let mut ctx_transform: Option<((usize, usize, usize, usize), CellTransform)> = None;
     let mut ctx_open_seq_dialog = false;
     let mut ctx_copy_range: Option<String> = None;
@@ -1512,9 +1595,16 @@ fn render_grid_editor(
                         );
                     }
                     let pin = if is_frozen { "📌 " } else { "" };
+                    let ro = if !ge.table.is_col_editable(col_idx) {
+                        " [RO]"
+                    } else {
+                        ""
+                    };
                     ui.add(
-                        egui::Label::new(RichText::new(format!("{pin}{}", col.name)).strong())
-                            .selectable(false),
+                        egui::Label::new(
+                            RichText::new(format!("{pin}{}{ro}", col.name)).strong(),
+                        )
+                        .selectable(false),
                     );
                     if frozen_cols > 0 && col_idx + 1 == frozen_cols {
                         let r = ui.max_rect();
@@ -1753,20 +1843,25 @@ fn render_grid_editor(
                             selection_event =
                                 Some(SelectionEvent::RightClick(disp_row_idx, col_idx));
                         }
-                        if resp.double_clicked() && row_editable {
+                        let cell_editable = row_editable && ge.table.is_col_editable(col_idx);
+                        if resp.double_clicked() && cell_editable {
                             dbl_clicked_cell = Some((disp_row_idx, col_idx));
                         }
                         resp.context_menu(|ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             if ui
-                                .add_enabled(row_editable, egui::Button::new("セルを編集 (F2)"))
+                                .add_enabled(cell_editable, egui::Button::new("セルを編集 (F2)"))
                                 .clicked()
                             {
                                 dbl_clicked_cell = Some((disp_row_idx, col_idx));
                                 ui.close_menu();
                             }
+                            if ui.button("📝 長文 / LOB エディタで開く...").clicked() {
+                                ctx_open_lob = Some((logical_row, col_idx, cell_editable));
+                                ui.close_menu();
+                            }
                             if ui
-                                .add_enabled(row_editable, egui::Button::new("NULL を設定 (Del)"))
+                                .add_enabled(cell_editable, egui::Button::new("NULL を設定 (Del)"))
                                 .clicked()
                             {
                                 if let Some((r0, r1, c0, c1)) = sel_rect
@@ -1975,6 +2070,20 @@ fn render_grid_editor(
     if let Some((r0, r1, c0, c1)) = ctx_set_null {
         apply_null_to_rect(&mut ge, &display_rows, r0, r1, c0, c1);
     }
+    if let Some((lr, c, editable)) = ctx_open_lob {
+        open_lob_editor_for_cell(&mut state.grid_view.lob_editor, &ge, lr, c, editable);
+    }
+    if state.grid_view.lob_editor.open
+        && let Some(new_val) =
+            render_lob_editor_dialog(ui.ctx(), &mut state.grid_view.lob_editor, &mut notice)
+    {
+        let lr = state.grid_view.lob_editor.logical_row;
+        let c = state.grid_view.lob_editor.col;
+        if ge.table.is_col_editable(c) {
+            ge.patch.set_cell(&ge.table, lr, c, new_val);
+            notice = Some("長文 / LOB セルの編集を反映しました。".to_string());
+        }
+    }
     if let Some(((r0, r1, c0, c1), tf)) = ctx_transform {
         let changed = apply_transform_to_rect(&mut ge, &display_rows, r0, r1, c0, c1, tf);
         notice = Some(format!("{changed} セルを一括変換しました。"));
@@ -2067,7 +2176,7 @@ fn start_inline_edit(
         ),
         DisplayRowKind::Inserted { logical_row } => (logical_row, true),
     };
-    if !editable || col >= ge.table.columns.len() {
+    if !editable || col >= ge.table.columns.len() || !ge.table.is_col_editable(col) {
         return;
     }
     let val = ge.patch.cell_value(&ge.table, logical_row, col);
@@ -2108,7 +2217,7 @@ fn apply_null_to_rect(
             continue;
         }
         for col in c0..=c1 {
-            if col >= ge.table.columns.len() {
+            if col >= ge.table.columns.len() || !ge.table.is_col_editable(col) {
                 continue;
             }
             let old_val = ge.patch.cell_value(&ge.table, logical_row, col).clone();
@@ -3289,6 +3398,499 @@ where
     notice
 }
 
+/// 読み取り専用結果セットの転置表示（単票ビューモード）を描画する。
+#[allow(clippy::too_many_arguments)]
+fn render_readonly_transposed_view(
+    ui: &mut Ui,
+    rs: &ResultSet,
+    filtered_rows: &[usize],
+    visible_cols: &[usize],
+    view: &mut GridViewState,
+    date_format: &str,
+    theme: &AppTheme,
+    notice: &mut Option<String>,
+) {
+    if filtered_rows.is_empty() {
+        ui.label("表示するレコードがありません。");
+        return;
+    }
+    view.transposed_row = view.transposed_row.min(filtered_rows.len() - 1);
+    let disp_r = view.transposed_row;
+    let orig_r = filtered_rows[disp_r];
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(disp_r > 0, egui::Button::new("◀ 前の行"))
+            .clicked()
+        {
+            view.transposed_row = disp_r.saturating_sub(1);
+        }
+        ui.label(
+            RichText::new(format!(
+                "単票ビュー: {} / {} 行目",
+                disp_r + 1,
+                filtered_rows.len()
+            ))
+            .strong(),
+        );
+        if ui
+            .add_enabled(
+                disp_r + 1 < filtered_rows.len(),
+                egui::Button::new("次の行 ▶"),
+            )
+            .clicked()
+        {
+            view.transposed_row = (disp_r + 1).min(filtered_rows.len() - 1);
+        }
+    });
+    ui.separator();
+
+    let mut cell_buf = String::with_capacity(64);
+    TableBuilder::new(ui)
+        .id_salt(("ro_transposed_table", view.layout_version))
+        .striped(true)
+        .resizable(true)
+        .cell_layout(egui::Layout::left_to_right(Align::Center))
+        .column(Column::initial(160.0).at_least(80.0).clip(true))
+        .column(Column::initial(95.0).at_least(50.0).clip(true))
+        .column(Column::remainder().at_least(120.0).clip(true))
+        .column(Column::exact(115.0))
+        .header(22.0, |mut h| {
+            h.col(|ui| { ui.strong("カラム名"); });
+            h.col(|ui| { ui.strong("型"); });
+            h.col(|ui| { ui.strong("値"); });
+            h.col(|ui| { ui.strong("操作"); });
+        })
+        .body(|body| {
+            body.rows(24.0, visible_cols.len(), |mut row| {
+                let orig_c = visible_cols[row.index()];
+                let col_meta = &rs.columns[orig_c];
+                let val = rs.get(orig_r, orig_c).unwrap_or(&CellValue::Null);
+                val.write_display_into_with_date_format(&mut cell_buf, date_format);
+
+                row.col(|ui| { ui.strong(col_meta.name.as_str()); });
+                row.col(|ui| {
+                    ui.label(RichText::new(col_meta.data_type.as_str()).small().color(theme.null_fg));
+                });
+                row.col(|ui| {
+                    let rich = if val.is_null() {
+                        RichText::new(&cell_buf).italics().color(theme.null_fg)
+                    } else {
+                        RichText::new(&cell_buf)
+                    };
+                    ui.label(rich);
+                });
+                row.col(|ui| {
+                    if ui.small_button("詳細").clicked() {
+                        open_lob_editor_readonly(&mut view.lob_editor, col_meta.name.as_str(), val);
+                    }
+                    if ui.small_button("コピー").clicked() {
+                        ui.ctx().copy_text(val.copy_str().into_owned());
+                        *notice = Some(format!("カラム「{}」の値をコピーしました。", col_meta.name));
+                    }
+                });
+            });
+        });
+}
+
+/// 編集グリッドの転置表示（単票ビューモード：縦 1 列フォーム直接編集）を描画する。
+#[allow(clippy::too_many_arguments)]
+fn render_editor_transposed_view(
+    ui: &mut Ui,
+    ge: &mut GridEditorState,
+    display_rows: &[DisplayRowKind],
+    view: &mut GridViewState,
+    can_write_grid: bool,
+    date_format: &str,
+    theme: &AppTheme,
+    notice: &mut Option<String>,
+) {
+    if display_rows.is_empty() {
+        ui.label("表示するレコードがありません（「+ 行追加」で新規行を作成できます）。");
+        return;
+    }
+    view.transposed_row = view.transposed_row.min(display_rows.len() - 1);
+    let disp_r = view.transposed_row;
+    let kind = display_rows[disp_r];
+    let (logical_row, is_deleted, is_inserted) = match kind {
+        DisplayRowKind::Existing {
+            logical_row,
+            marked_deleted,
+        } => (logical_row, marked_deleted, false),
+        DisplayRowKind::Inserted { logical_row } => (logical_row, false, true),
+    };
+    let row_editable =
+        can_write_grid && (is_inserted || (!is_deleted && ge.table.can_edit_existing_row(logical_row)));
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(disp_r > 0, egui::Button::new("◀ 前の行"))
+            .clicked()
+        {
+            view.transposed_row = disp_r.saturating_sub(1);
+        }
+        let state_tag = if is_deleted {
+            " [削除予定]"
+        } else if is_inserted {
+            " [新規行]"
+        } else {
+            ""
+        };
+        ui.label(
+            RichText::new(format!(
+                "単票編集ビュー: {} / {} 行目{state_tag}",
+                disp_r + 1,
+                display_rows.len()
+            ))
+            .strong(),
+        );
+        if ui
+            .add_enabled(
+                disp_r + 1 < display_rows.len(),
+                egui::Button::new("次の行 ▶"),
+            )
+            .clicked()
+        {
+            view.transposed_row = (disp_r + 1).min(display_rows.len() - 1);
+        }
+    });
+    ui.separator();
+
+    let col_count = ge.table.columns.len();
+    let mut updates: Vec<(usize, CellValue)> = Vec::new();
+    let mut open_lob: Option<(usize, bool)> = None;
+    let mut cell_buf = String::with_capacity(64);
+
+    TableBuilder::new(ui)
+        .id_salt(("ed_transposed_table", view.layout_version))
+        .striped(true)
+        .resizable(true)
+        .cell_layout(egui::Layout::left_to_right(Align::Center))
+        .column(Column::initial(160.0).at_least(80.0).clip(true))
+        .column(Column::initial(95.0).at_least(50.0).clip(true))
+        .column(Column::remainder().at_least(160.0).clip(true))
+        .column(Column::exact(125.0))
+        .header(22.0, |mut h| {
+            h.col(|ui| { ui.strong("カラム名"); });
+            h.col(|ui| { ui.strong("型"); });
+            h.col(|ui| { ui.strong("値"); });
+            h.col(|ui| { ui.strong("操作"); });
+        })
+        .body(|body| {
+            body.rows(26.0, col_count, |mut row| {
+                let col_idx = row.index();
+                let col_meta = &ge.table.columns[col_idx];
+                let col_ed = row_editable && ge.table.is_col_editable(col_idx);
+                let val = ge.patch.cell_value(&ge.table, logical_row, col_idx).clone();
+                let is_mod = !is_inserted && ge.patch.is_cell_modified(logical_row, col_idx);
+
+                row.col(|ui| {
+                    if is_mod {
+                        ui.painter().rect_filled(
+                            ui.max_rect(),
+                            0.0,
+                            Color32::from_rgba_unmultiplied(245, 190, 40, 65),
+                        );
+                    }
+                    let ro = if !ge.table.is_col_editable(col_idx) {
+                        " [RO]"
+                    } else {
+                        ""
+                    };
+                    ui.strong(format!("{}{ro}", col_meta.name));
+                });
+                row.col(|ui| {
+                    ui.label(RichText::new(col_meta.data_type.as_str()).small().color(theme.null_fg));
+                });
+                row.col(|ui| {
+                    if matches!(val, CellValue::Bytes(_)) {
+                        val.write_display_into_with_date_format(&mut cell_buf, date_format);
+                        ui.label(RichText::new(&cell_buf).monospace());
+                    } else if col_ed {
+                        let mut text = if val.is_null() {
+                            String::new()
+                        } else {
+                            val.copy_str().into_owned()
+                        };
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut text)
+                                .desired_width(ui.available_width())
+                                .hint_text(if val.is_null() { "<NULL>" } else { "" }),
+                        );
+                        if resp.changed() {
+                            updates.push((col_idx, parse_cell_input(&text, col_meta, false)));
+                        }
+                    } else {
+                        val.write_display_into_with_date_format(&mut cell_buf, date_format);
+                        ui.label(RichText::new(&cell_buf).color(theme.null_fg));
+                    }
+                });
+                row.col(|ui| {
+                    if ui
+                        .add_enabled(col_ed && !val.is_null(), egui::Button::new("NULL").small())
+                        .clicked()
+                    {
+                        updates.push((col_idx, CellValue::Null));
+                    }
+                    if ui.small_button("📝詳細/LOB").clicked() {
+                        open_lob = Some((col_idx, col_ed));
+                    }
+                });
+            });
+        });
+
+    for (col_idx, new_val) in updates {
+        ge.patch.set_cell(&ge.table, logical_row, col_idx, new_val);
+    }
+    if let Some((col_idx, editable)) = open_lob {
+        open_lob_editor_for_cell(&mut view.lob_editor, ge, logical_row, col_idx, editable);
+    }
+    let _ = notice;
+}
+
+/// 編集グリッドの指定セル内容で長文・LOB 編集ダイアログを開く。
+fn open_lob_editor_for_cell(
+    lob: &mut crate::state::LobEditorState,
+    ge: &GridEditorState,
+    logical_row: usize,
+    col: usize,
+    editable: bool,
+) {
+    let val = ge.patch.cell_value(&ge.table, logical_row, col);
+    let col_meta = &ge.table.columns[col];
+    let is_blob = matches!(val, CellValue::Bytes(_))
+        || col_meta.data_type.to_ascii_uppercase().contains("BLOB")
+        || col_meta.data_type.to_ascii_uppercase().contains("RAW");
+
+    lob.open = true;
+    lob.logical_row = logical_row;
+    lob.col = col;
+    lob.col_name = col_meta.name.to_string();
+    lob.editable = editable;
+    lob.is_blob = is_blob;
+    match val {
+        CellValue::Bytes(b) => {
+            lob.blob_bytes = b.to_vec();
+            lob.text_buffer.clear();
+        }
+        CellValue::Null => {
+            lob.blob_bytes.clear();
+            lob.text_buffer.clear();
+        }
+        other => {
+            lob.blob_bytes.clear();
+            lob.text_buffer = other.copy_str().into_owned();
+        }
+    }
+}
+
+/// 読み取り専用セルの詳細表示用に LOB ダイアログを開く。
+fn open_lob_editor_readonly(
+    lob: &mut crate::state::LobEditorState,
+    col_name: &str,
+    val: &CellValue,
+) {
+    lob.open = true;
+    lob.logical_row = 0;
+    lob.col = 0;
+    lob.col_name = col_name.to_string();
+    lob.editable = false;
+    match val {
+        CellValue::Bytes(b) => {
+            lob.is_blob = true;
+            lob.blob_bytes = b.to_vec();
+            lob.text_buffer.clear();
+        }
+        CellValue::Null => {
+            lob.is_blob = false;
+            lob.blob_bytes.clear();
+            lob.text_buffer = "<NULL>".to_string();
+        }
+        other => {
+            lob.is_blob = false;
+            lob.blob_bytes.clear();
+            lob.text_buffer = other.copy_str().into_owned();
+        }
+    }
+}
+
+/// 長文テキスト（CLOB / JSON / XML）および BLOB バイナリ編集モーダルを描画する。
+fn render_lob_editor_dialog(
+    ctx: &egui::Context,
+    lob: &mut crate::state::LobEditorState,
+    notice: &mut Option<String>,
+) -> Option<CellValue> {
+    let mut open = lob.open;
+    let mut result: Option<CellValue> = None;
+
+    let title = if lob.is_blob {
+        format!("BLOB バイナリビューア / 編集: {}", lob.col_name)
+    } else {
+        format!("長文 / CLOB / JSON エディタ: {}", lob.col_name)
+    };
+
+    egui::Window::new(title)
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([560.0, 400.0])
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            if lob.is_blob {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("サイズ: {} bytes", lob.blob_bytes.len())).strong(),
+                    );
+                    if lob.editable && ui.button("ファイルからインポート...").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_file()
+                        && let Ok(bytes) = fs::read(&path)
+                    {
+                        lob.blob_bytes = bytes;
+                        *notice = Some(format!("BLOB を読み込みました: {}", path.display()));
+                    }
+                    if !lob.blob_bytes.is_empty() && ui.button("ファイルへエクスポート...").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_file_name(format!("{}.bin", lob.col_name))
+                            .save_file()
+                    {
+                        match fs::write(&path, &lob.blob_bytes) {
+                            Ok(()) => {
+                                *notice = Some(format!(
+                                    "BLOB を保存しました: {}",
+                                    path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                *notice = Some(format!("BLOB 保存に失敗しました: {e}"));
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                let mut dump = format_hex_dump(&lob.blob_bytes, 4096);
+                egui::ScrollArea::both()
+                    .id_salt("lob_hex_dump_scroll")
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut dump)
+                                .code_editor()
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} 文字 / {} 行 / {} bytes",
+                            lob.text_buffer.chars().count(),
+                            lob.text_buffer.lines().count().max(1),
+                            lob.text_buffer.len()
+                        ))
+                        .small()
+                        .color(Color32::GRAY),
+                    );
+                    if lob.editable && ui.small_button("JSON 整形").clicked() {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&lob.text_buffer)
+                            && let Ok(pretty) = serde_json::to_string_pretty(&v)
+                        {
+                            lob.text_buffer = pretty;
+                        } else {
+                            *notice = Some("有効な JSON 形式ではないため整形できませんでした。".to_string());
+                        }
+                    }
+                    if ui.small_button("コピー").clicked() {
+                        ui.ctx().copy_text(lob.text_buffer.clone());
+                        *notice = Some("テキストをコピーしました。".to_string());
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::both()
+                    .id_salt("lob_text_scroll")
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        if lob.editable {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut lob.text_buffer)
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(15),
+                            );
+                        } else {
+                            let mut ro = lob.text_buffer.as_str();
+                            ui.add(
+                                egui::TextEdit::multiline(&mut ro)
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(15),
+                            );
+                        }
+                    });
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if lob.editable {
+                    if ui.button("NULL を設定").clicked() {
+                        result = Some(CellValue::Null);
+                    }
+                    if ui.button("適用 (OK)").clicked() {
+                        if lob.is_blob {
+                            result = Some(CellValue::Bytes(lob.blob_bytes.clone().into()));
+                        } else {
+                            result = Some(CellValue::Text(lob.text_buffer.as_str().into()));
+                        }
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("閉じる").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        lob.open = false;
+                    }
+                });
+            });
+        });
+
+    if result.is_some() {
+        lob.open = false;
+    } else if !open {
+        lob.open = false;
+    }
+    result
+}
+
+/// バイト列を 16 バイト幅の 16 進ダンプ＋ASCII プレビュー文字列へ整形する。
+pub fn format_hex_dump(bytes: &[u8], max_bytes: usize) -> String {
+    if bytes.is_empty() {
+        return "(0 bytes)".to_string();
+    }
+    use std::fmt::Write as _;
+    let limit = bytes.len().min(max_bytes);
+    let mut out = String::new();
+    for (row_idx, chunk) in bytes[..limit].chunks(16).enumerate() {
+        let _ = write!(out, "{:08X}: ", row_idx * 16);
+        for i in 0..16 {
+            if let Some(&b) = chunk.get(i) {
+                let _ = write!(out, "{b:02X} ");
+            } else {
+                out.push_str("   ");
+            }
+        }
+        out.push('|');
+        for &b in chunk {
+            if (0x20..=0x7E).contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push('.');
+            }
+        }
+        out.push_str("|\n");
+    }
+    if bytes.len() > limit {
+        let _ = writeln!(out, "... ({} bytes 省略)", bytes.len() - limit);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3488,5 +4090,9 @@ mod tests {
         let mut cur = 0;
         assert_eq!(advance_search_match(&matches, &mut cur, true), Some((1, 1)));
         assert_eq!(advance_search_match(&matches, &mut cur, false), Some((0, 1)));
+
+        let dump = format_hex_dump(b"Hello\x00World", 64);
+        assert!(dump.contains("00000000: 48 65 6C 6C 6F 00 57 6F 72 6C 64"));
+        assert!(dump.contains("|Hello.World|"));
     }
 }

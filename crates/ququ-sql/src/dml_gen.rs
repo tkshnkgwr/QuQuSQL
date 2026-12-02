@@ -291,6 +291,7 @@ mod tests {
             where_clause: String::new(),
             order_by: String::new(),
             columns: cols,
+            col_editable: vec![true, true, true],
             row_keys,
             result: rs,
         }

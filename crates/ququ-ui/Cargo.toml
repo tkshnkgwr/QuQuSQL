@@ -13,3 +13,4 @@ egui_extras.workspace = true
 regex.workspace = true
 rfd.workspace = true
 chrono.workspace = true
+serde_json.workspace = true

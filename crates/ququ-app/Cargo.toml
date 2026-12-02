@@ -5,6 +5,10 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "QuQuSQL"
+path = "src/main.rs"
+
 [dependencies]
 ququ-core.workspace = true
 ququ-db.workspace = true

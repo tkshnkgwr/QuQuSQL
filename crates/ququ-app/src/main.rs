@@ -54,7 +54,7 @@ struct QuQuApp {
     state: UiState,
     worker: DbWorker,
     pending_profile: Option<ConnectionProfile>,
-    last_dark_mode: bool,
+    last_theme_key: (bool, String),
     script_running: bool,
     position_guard_checked: bool,
 }
@@ -78,8 +78,12 @@ impl QuQuApp {
             .map(StoragePaths::load_connections)
             .unwrap_or_default();
 
-        let last_dark_mode = config.dark_mode;
-        AppTheme::for_mode(last_dark_mode).apply_to_ctx(&cc.egui_ctx);
+        let last_theme_key = (config.dark_mode, config.theme_name.clone());
+        let initial_custom_theme = storage
+            .as_ref()
+            .and_then(|s| s.load_custom_theme(&config.theme_name));
+        AppTheme::resolve(config.dark_mode, initial_custom_theme.as_ref())
+            .apply_to_ctx(&cc.egui_ctx);
 
         let ctx_clone = cc.egui_ctx.clone();
         let repaint_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -95,7 +99,7 @@ impl QuQuApp {
             state,
             worker,
             pending_profile: None,
-            last_dark_mode,
+            last_theme_key,
             script_running: false,
             position_guard_checked: false,
         }
@@ -535,6 +539,14 @@ impl QuQuApp {
                         .column_cache
                         .insert(table_name.to_ascii_lowercase(), columns);
                 }
+                DbEvent::DbGrepFinished { keyword, hits } => {
+                    let count = hits.len();
+                    self.state.db_grep_hits = hits;
+                    self.state.bottom_tab = BottomTab::DbGrep;
+                    self.state.status_notice = Some(format!(
+                        "DB 内 Grep「{keyword}」: {count} 件ヒットしました。"
+                    ));
+                }
                 DbEvent::Error { context, message } => {
                     if context == "接続エラー" {
                         self.pending_profile = None;
@@ -724,6 +736,37 @@ impl QuQuApp {
                     }
                     self.state.status_notice = Some("SQL 実行履歴をクリアしました。".to_string());
                 }
+                AppAction::DbGrep { owner, keyword } => {
+                    self.state.busy = true;
+                    self.worker.send(DbCommand::DbGrep { owner, keyword });
+                }
+                AppAction::ReloadThemes => {
+                    if let Some(storage) = &self.state.storage {
+                        self.state.available_themes = storage.list_theme_names();
+                        self.state.custom_theme =
+                            storage.load_custom_theme(&self.state.config.theme_name);
+                    }
+                }
+                AppAction::GenerateSampleTheme => {
+                    if let Some(storage) = &self.state.storage {
+                        match storage.save_sample_theme() {
+                            Ok(path) => {
+                                self.state.available_themes = storage.list_theme_names();
+                                self.state.config.theme_name = "nord_sample".to_string();
+                                self.state.custom_theme =
+                                    storage.load_custom_theme(&self.state.config.theme_name);
+                                self.state.status_notice = Some(format!(
+                                    "サンプルテーマを生成しました: {}",
+                                    path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.state.status_notice =
+                                    Some(format!("サンプルテーマの生成に失敗しました: {e}"));
+                            }
+                        }
+                    }
+                }
                 AppAction::ConfirmExitClose => {
                     self.state.allow_force_exit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -738,9 +781,17 @@ impl eframe::App for QuQuApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_db_events(ctx);
 
-        if self.last_dark_mode != self.state.config.dark_mode {
-            self.last_dark_mode = self.state.config.dark_mode;
-            AppTheme::for_mode(self.last_dark_mode).apply_to_ctx(ctx);
+        let cur_theme_key = (
+            self.state.config.dark_mode,
+            self.state.config.theme_name.clone(),
+        );
+        if self.last_theme_key != cur_theme_key {
+            self.last_theme_key = cur_theme_key;
+            if let Some(storage) = &self.state.storage {
+                self.state.custom_theme = storage.load_custom_theme(&self.state.config.theme_name);
+            }
+            AppTheme::resolve(self.state.config.dark_mode, self.state.custom_theme.as_ref())
+                .apply_to_ctx(ctx);
         }
 
         // 現在のウィンドウサイズ・座標・最大化状態を WindowState へ同期する
@@ -804,7 +855,10 @@ impl eframe::App for QuQuApp {
             open_exit_confirm(&mut self.state);
         }
 
-        let theme = AppTheme::for_mode(self.state.config.dark_mode);
+        let theme = AppTheme::resolve(
+            self.state.config.dark_mode,
+            self.state.custom_theme.as_ref(),
+        );
         let actions = render_main_ui(ctx, &mut self.state, &theme);
         if !actions.is_empty() {
             self.dispatch_actions(ctx, actions);

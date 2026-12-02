@@ -12,7 +12,7 @@ members = [
 default-members = ["crates/ququ-app"]
 
 [workspace.package]
-version = "0.0.7-alpha"
+version = "0.1.0-beta"
 edition = "2024"
 authors = ["QuQuSQL developers"]
 license = "GPL-3.0-or-later"

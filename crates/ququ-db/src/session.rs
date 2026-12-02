@@ -2,8 +2,8 @@
 
 use anyhow::Result;
 use ququ_core::{
-    ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail, IndexDetail, ObjectType,
-    PrivilegeDetail, ResultSet, SchemaObject, TriggerDetail,
+    ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail, DbGrepHit, IndexDetail,
+    ObjectType, PrivilegeDetail, ResultSet, SchemaObject, TriggerDetail,
 };
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -74,6 +74,10 @@ pub trait DbSession: Send {
     /// 指定 SQL 文の実行計画（Explain Plan）をインデントテキスト形式で取得する。
     fn explain_plan(&mut self, _sql: &str) -> Result<String> {
         anyhow::bail!("このドライバは実行計画の取得に対応していません。")
+    }
+    /// DB 内のソースコード・テーブル/カラム名・コメントをキーワード横断検索（DB 内 Grep）する。
+    fn grep_database(&mut self, _owner: &str, _keyword: &str) -> Result<Vec<DbGrepHit>> {
+        Ok(Vec::new())
     }
     /// OSqlGrid 直接編集向けにテーブルデータと行識別キー（ROWID 等）を取得する。
     fn load_table_for_edit(

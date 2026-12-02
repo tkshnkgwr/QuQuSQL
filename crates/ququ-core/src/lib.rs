@@ -48,12 +48,13 @@ pub use grid_edit::{
     RowKey, SelectionStats, SqlDialect, compute_selection_stats, parse_cell_input,
 };
 pub use metadata::{
-    ColumnDetail, ConstraintDetail, IndexDetail, ObjectDetailTab, ObjectType, PrivilegeDetail,
-    SchemaObject, TriggerDetail,
+    ColumnDetail, ConstraintDetail, DbGrepHit, IndexDetail, ObjectDetailTab, ObjectType,
+    PrivilegeDetail, SchemaObject, TriggerDetail,
 };
 pub use profile::{
-    AppConfig, ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, FilterHistory,
-    OracleConnectMode, QueryHistoryEntry, SqlLibNode, StoragePaths, WindowState, scan_sql_lib_dir,
+    AppConfig, ConnectCredentials, ConnectionProfile, CustomThemeFile, DbType, EnvironmentTier,
+    FilterHistory, KeymapConfig, OracleConnectMode, QueryHistoryEntry, SqlLibNode, StoragePaths,
+    WindowState, scan_sql_lib_dir,
 };
 pub use result_set::{ColumnMeta, QueryLogEntry, QueryOutcome, ResultSet};
 pub use spec_export::{

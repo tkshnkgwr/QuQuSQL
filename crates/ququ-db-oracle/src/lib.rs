@@ -10,7 +10,7 @@ use compact_str::CompactString;
 use oracle_rs::{ColumnInfo, Config, Connection, Row, Value};
 use ququ_core::{
     CellValue, ColumnDetail, ColumnMeta, ConnectCredentials, ConnectionProfile, ConstraintDetail,
-    EditableTableData, IndexDetail, ObjectType, OracleConnectMode, ParameterizedDml,
+    DbGrepHit, EditableTableData, IndexDetail, ObjectType, OracleConnectMode, ParameterizedDml,
     PrivilegeDetail, ResultSet, RowKey, SchemaObject, SqlDialect, TriggerDetail,
     find_tnsnames_path, parse_tnsnames, quote_identifier,
 };
@@ -158,6 +158,71 @@ impl OracleSession {
             let cells = row.into_values().into_iter().map(convert_value).collect();
             rs.push_row(cells);
         }
+    }
+
+    /// Oracle の仮想列（`ALL_TAB_COLS.VIRTUAL_COLUMN = 'YES'`）および
+    /// 更新可能ビュー列（`ALL_UPDATABLE_COLUMNS.UPDATABLE = 'YES'`）を判定し、列ごとの編集可否を返す。
+    fn detect_editable_columns(
+        &mut self,
+        owner: &str,
+        table_name: &str,
+        columns: &[ColumnMeta],
+    ) -> Vec<bool> {
+        let mut editable = vec![true; columns.len()];
+        let owner_u = owner.trim().to_ascii_uppercase();
+        let table_u = table_name.trim().to_ascii_uppercase();
+        if owner_u.is_empty() || table_u.is_empty() {
+            return editable;
+        }
+
+        // 1. 仮想列を検出して読み取り専用化
+        let vcol_sql = "SELECT COLUMN_NAME FROM ALL_TAB_COLS \
+                        WHERE OWNER = :1 AND TABLE_NAME = :2 AND VIRTUAL_COLUMN = 'YES'";
+        if let Ok(res) = self.rt.block_on(self.conn.query(
+            vcol_sql,
+            &[
+                Value::String(owner_u.clone()),
+                Value::String(table_u.clone()),
+            ],
+        )) {
+            let vcols: std::collections::HashSet<String> = res
+                .rows
+                .iter()
+                .filter_map(|r| r.get(0).and_then(|v| v.as_str()))
+                .map(|s| s.to_ascii_uppercase())
+                .collect();
+            for (idx, col) in columns.iter().enumerate() {
+                if vcols.contains(col.name.to_ascii_uppercase().as_str()) {
+                    editable[idx] = false;
+                }
+            }
+        }
+
+        // 2. ALL_UPDATABLE_COLUMNS（更新可能ビュー判定）を確認
+        let upd_sql = "SELECT COLUMN_NAME, UPDATABLE FROM ALL_UPDATABLE_COLUMNS \
+                       WHERE OWNER = :1 AND TABLE_NAME = :2";
+        if let Ok(res) = self.rt.block_on(self.conn.query(
+            upd_sql,
+            &[Value::String(owner_u), Value::String(table_u)],
+        )) && !res.rows.is_empty()
+        {
+            let mut upd_map = std::collections::HashMap::new();
+            for row in res.rows {
+                if let Some(cname) = row.get(0).and_then(|v| v.as_str()) {
+                    let ok = row.get(1).and_then(|v| v.as_str()) == Some("YES");
+                    upd_map.insert(cname.to_ascii_uppercase(), ok);
+                }
+            }
+            for (idx, col) in columns.iter().enumerate() {
+                if let Some(&can_upd) = upd_map.get(col.name.to_ascii_uppercase().as_str())
+                    && !can_upd
+                {
+                    editable[idx] = false;
+                }
+            }
+        }
+
+        editable
     }
 
     /// `DBMS_METADATA.GET_DDL` が権限不足等で利用できない場合、データディクショナリから DDL を再構築する。
@@ -818,6 +883,130 @@ impl DbSession for OracleSession {
         }
     }
 
+    fn grep_database(&mut self, owner: &str, keyword: &str) -> Result<Vec<DbGrepHit>> {
+        let needle = keyword.trim();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", needle.to_ascii_uppercase());
+        let owner_upper = owner.trim().to_ascii_uppercase();
+        let mut hits = Vec::new();
+
+        // 1. オブジェクト名・テーブルコメント検索
+        let obj_sql = if owner_upper.is_empty() {
+            "SELECT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE, NVL(c.COMMENTS, '') \
+             FROM ALL_OBJECTS o \
+             LEFT JOIN ALL_TAB_COMMENTS c ON c.OWNER = o.OWNER AND c.TABLE_NAME = o.OBJECT_NAME \
+             WHERE (UPPER(o.OBJECT_NAME) LIKE :1 OR UPPER(NVL(c.COMMENTS, '')) LIKE :1) \
+               AND ROWNUM <= 200 \
+             ORDER BY o.OWNER, o.OBJECT_NAME"
+        } else {
+            "SELECT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE, NVL(c.COMMENTS, '') \
+             FROM ALL_OBJECTS o \
+             LEFT JOIN ALL_TAB_COMMENTS c ON c.OWNER = o.OWNER AND c.TABLE_NAME = o.OBJECT_NAME \
+             WHERE o.OWNER = :2 AND (UPPER(o.OBJECT_NAME) LIKE :1 OR UPPER(NVL(c.COMMENTS, '')) LIKE :1) \
+               AND ROWNUM <= 200 \
+             ORDER BY o.OBJECT_NAME"
+        };
+        let obj_params: Vec<Value> = if owner_upper.is_empty() {
+            vec![Value::String(pattern.clone())]
+        } else {
+            vec![Value::String(pattern.clone()), Value::String(owner_upper.clone())]
+        };
+        if let Ok(res) = self.rt.block_on(self.conn.query(obj_sql, &obj_params)) {
+            for row in res.rows {
+                let ow = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let nm = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ty = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let cm = row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let matched_text = if cm.is_empty() { nm.clone() } else { format!("{nm} ({cm})") };
+                hits.push(DbGrepHit {
+                    owner: ow,
+                    object_name: nm,
+                    object_type: ty,
+                    category: "OBJECT".to_string(),
+                    line_no: None,
+                    matched_text,
+                });
+            }
+        }
+
+        // 2. カラム名・カラムコメント検索
+        let col_sql = if owner_upper.is_empty() {
+            "SELECT c.OWNER, c.TABLE_NAME, c.COLUMN_NAME, NVL(cm.COMMENTS, '') \
+             FROM ALL_TAB_COLUMNS c \
+             LEFT JOIN ALL_COL_COMMENTS cm \
+               ON cm.OWNER = c.OWNER AND cm.TABLE_NAME = c.TABLE_NAME AND cm.COLUMN_NAME = c.COLUMN_NAME \
+             WHERE (UPPER(c.COLUMN_NAME) LIKE :1 OR UPPER(NVL(cm.COMMENTS, '')) LIKE :1) \
+               AND ROWNUM <= 200"
+        } else {
+            "SELECT c.OWNER, c.TABLE_NAME, c.COLUMN_NAME, NVL(cm.COMMENTS, '') \
+             FROM ALL_TAB_COLUMNS c \
+             LEFT JOIN ALL_COL_COMMENTS cm \
+               ON cm.OWNER = c.OWNER AND cm.TABLE_NAME = c.TABLE_NAME AND cm.COLUMN_NAME = c.COLUMN_NAME \
+             WHERE c.OWNER = :2 AND (UPPER(c.COLUMN_NAME) LIKE :1 OR UPPER(NVL(cm.COMMENTS, '')) LIKE :1) \
+               AND ROWNUM <= 200"
+        };
+        if let Ok(res) = self.rt.block_on(self.conn.query(col_sql, &obj_params)) {
+            for row in res.rows {
+                let ow = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let tbl = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let col = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let cm = row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let matched_text = if cm.is_empty() {
+                    format!("{tbl}.{col}")
+                } else {
+                    format!("{tbl}.{col} ({cm})")
+                };
+                hits.push(DbGrepHit {
+                    owner: ow,
+                    object_name: tbl,
+                    object_type: "TABLE".to_string(),
+                    category: "COLUMN".to_string(),
+                    line_no: None,
+                    matched_text,
+                });
+            }
+        }
+
+        // 3. ALL_SOURCE ソースコード検索（行番号付き）
+        let src_sql = if owner_upper.is_empty() {
+            "SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE \
+             WHERE UPPER(TEXT) LIKE :1 AND ROWNUM <= 200 \
+             ORDER BY OWNER, NAME, LINE"
+        } else {
+            "SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE \
+             WHERE OWNER = :2 AND UPPER(TEXT) LIKE :1 AND ROWNUM <= 200 \
+             ORDER BY NAME, LINE"
+        };
+        if let Ok(res) = self.rt.block_on(self.conn.query(src_sql, &obj_params)) {
+            for row in res.rows {
+                let ow = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let nm = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ty = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let line = row
+                    .get(3)
+                    .and_then(|v| convert_value(v.clone()).display_str().parse::<usize>().ok());
+                let text = row
+                    .get(4)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                hits.push(DbGrepHit {
+                    owner: ow,
+                    object_name: nm,
+                    object_type: ty,
+                    category: "SOURCE".to_string(),
+                    line_no: line,
+                    matched_text: text,
+                });
+            }
+        }
+
+        Ok(hits)
+    }
+
     fn load_table_for_edit(
         &mut self,
         owner: &str,
@@ -908,6 +1097,9 @@ impl DbSession for OracleSession {
         rs.has_more = has_more && cursor_id > 0;
         rs.elapsed_ms = start.elapsed().as_millis() as u64;
 
+        // 仮想列（ALL_TAB_COLS.VIRTUAL_COLUMN = 'YES'）および更新可能ビュー（ALL_UPDATABLE_COLUMNS）を判定する
+        let col_editable = self.detect_editable_columns(owner, table_name, &columns);
+
         Ok(EditableTableData {
             dialect: SqlDialect::Oracle,
             owner: owner.to_string(),
@@ -915,6 +1107,7 @@ impl DbSession for OracleSession {
             where_clause: where_clause.to_string(),
             order_by: order_by.to_string(),
             columns,
+            col_editable,
             row_keys,
             result: rs,
         })

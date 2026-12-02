@@ -2,10 +2,10 @@
 
 use ququ_core::{
     AppConfig, ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail,
-    EnvironmentTier, ExportOptions, FilterHistory, IndexDetail, LineEnding, ObjectDetailTab,
-    ObjectType, PrivilegeDetail, QueryHistoryEntry, QueryLogEntry, ResultSet, SchemaObject,
-    SpecExportFormat, SqlLibNode, StoragePaths, TextEncoding, TriggerDetail, WindowState,
-    scan_sql_lib_dir,
+    CustomThemeFile, DbGrepHit, EnvironmentTier, ExportOptions, FilterHistory, IndexDetail,
+    LineEnding, ObjectDetailTab, ObjectType, PrivilegeDetail, QueryHistoryEntry, QueryLogEntry,
+    ResultSet, SchemaObject, SpecExportFormat, SqlLibNode, StoragePaths, TextEncoding,
+    TriggerDetail, WindowState, scan_sql_lib_dir,
 };
 use ququ_sql::BindValue;
 use std::collections::{HashMap, HashSet};
@@ -226,6 +226,8 @@ pub enum BottomTab {
     History,
     /// SQL ライブラリタブ
     SqlLib,
+    /// DB 内 Grep タブ
+    DbGrep,
 }
 
 /// 確認モーダルで承認された後に実行するアクション種別。
@@ -488,8 +490,40 @@ pub enum AppAction {
     OpenSqlLibDir,
     /// SQL 実行履歴を全件クリアする
     ClearQueryHistory,
+    /// DB 内 Grep（ソース・テーブル/カラム名・コメント横断検索）を実行する
+    DbGrep {
+        /// 検索対象スキーマ名（空なら全スキーマ）
+        owner: String,
+        /// 検索キーワード
+        keyword: String,
+    },
+    /// 外部テーマ一覧を再読込する
+    ReloadThemes,
+    /// サンプル外部テーマ（`themes/nord_sample.toml`）を生成する
+    GenerateSampleTheme,
     /// 未コミット確認後の強制終了実行
     ConfirmExitClose,
+}
+
+/// 長文テキスト・CLOB/JSON/XML・BLOB バイナリ編集ダイアログの UI 状態。
+#[derive(Debug, Clone, Default)]
+pub struct LobEditorState {
+    /// ダイアログ表示フラグ
+    pub open: bool,
+    /// 対象論理行インデックス
+    pub logical_row: usize,
+    /// 対象列インデックス
+    pub col: usize,
+    /// カラム名
+    pub col_name: String,
+    /// 編集可能か（読み取り専用セッションや仮想列時は `false`）
+    pub editable: bool,
+    /// BLOB（バイナリ）モードか
+    pub is_blob: bool,
+    /// テキスト / CLOB / JSON / XML 編集バッファ
+    pub text_buffer: String,
+    /// BLOB バイナリデータバッファ
+    pub blob_bytes: Vec<u8>,
 }
 
 /// グリッド表示カスタマイズ・インメモリフィルタ＆ソート・グリッド内検索・出力ダイアログの共通状態。
@@ -531,6 +565,12 @@ pub struct GridViewState {
     pub sequence_step: i64,
     /// 連番接頭辞（空なら数値型として入力）
     pub sequence_prefix: String,
+    /// 転置表示（単票ビューモード）が有効か
+    pub transposed_mode: bool,
+    /// 単票ビューで現在表示中の行インデックス
+    pub transposed_row: usize,
+    /// 長文テキスト・LOB 編集ダイアログ状態
+    pub lob_editor: LobEditorState,
 }
 
 impl Default for GridViewState {
@@ -554,6 +594,9 @@ impl Default for GridViewState {
             sequence_start: 1,
             sequence_step: 1,
             sequence_prefix: String::new(),
+            transposed_mode: false,
+            transposed_row: 0,
+            lob_editor: LobEditorState::default(),
         }
     }
 }
@@ -568,6 +611,8 @@ impl GridViewState {
         self.hidden_cols.clear();
         self.col_widths.clear();
         self.search_current_idx = 0;
+        self.transposed_row = 0;
+        self.lob_editor.open = false;
         self.layout_version = self.layout_version.wrapping_add(1);
     }
 }
@@ -710,6 +755,14 @@ pub struct UiState {
     pub sql_lib_nodes: Vec<SqlLibNode>,
     /// SQL ライブラリの検索フィルタ
     pub sql_lib_filter: String,
+    /// DB 内 Grep 検索キーワード
+    pub db_grep_keyword: String,
+    /// DB 内 Grep 結果ヒット一覧
+    pub db_grep_hits: Vec<DbGrepHit>,
+    /// 現在適用中の外部カスタムテーマ（未選択時は `None`）
+    pub custom_theme: Option<CustomThemeFile>,
+    /// `themes/*.toml` で利用可能な外部テーマ名一覧
+    pub available_themes: Vec<String>,
     /// 最新の SELECT 結果セット
     pub result: Option<ResultSet>,
     /// 結果グリッドで選択中の終点セル `(row, col)`
@@ -806,6 +859,13 @@ impl UiState {
             .as_ref()
             .map(|s| scan_sql_lib_dir(&s.sql_lib_dir()))
             .unwrap_or_default();
+        let available_themes = storage
+            .as_ref()
+            .map(StoragePaths::list_theme_names)
+            .unwrap_or_default();
+        let custom_theme = storage
+            .as_ref()
+            .and_then(|s| s.load_custom_theme(&config.theme_name));
         let login_dialog = LoginDialogState {
             open: true,
             selected_profile_id: default_selected,
@@ -839,6 +899,10 @@ impl UiState {
             history_filter: String::new(),
             sql_lib_nodes,
             sql_lib_filter: String::new(),
+            db_grep_keyword: String::new(),
+            db_grep_hits: Vec::new(),
+            custom_theme,
+            available_themes,
             result: None,
             selected_cell: None,
             selection_anchor: None,

@@ -3,7 +3,7 @@
 use crate::session::{DbSession, DbSessionFactory};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use ququ_core::{
-    ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail, IndexDetail,
+    ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail, DbGrepHit, IndexDetail,
     ObjectDetailTab, ObjectType, PrivilegeDetail, QueryOutcome, ResultSet, SchemaObject,
     SpecExportFormat, TableSpec, TriggerDetail,
 };
@@ -133,6 +133,13 @@ pub enum DbCommand {
         owner: String,
         /// テーブル名
         table_name: String,
+    },
+    /// DB 内 Grep（ソース・テーブル/カラム名・コメント横断検索）を実行する
+    DbGrep {
+        /// 検索対象スキーマ名（空なら全可視スキーマ）
+        owner: String,
+        /// 検索キーワード
+        keyword: String,
     },
     /// ワーカースレッドを終了する
     Shutdown,
@@ -297,6 +304,13 @@ pub enum DbEvent {
         table_name: String,
         /// カラム一覧
         columns: Vec<ColumnDetail>,
+    },
+    /// DB 内 Grep 完了
+    DbGrepFinished {
+        /// 検索キーワード
+        keyword: String,
+        /// ヒット一覧
+        hits: Vec<DbGrepHit>,
     },
     /// DB 操作中のエラー通知
     Error {
@@ -978,6 +992,35 @@ fn worker_loop(
                     );
                 }
             }
+            DbCommand::DbGrep { owner, keyword } => {
+                cancel_flag.store(false, Ordering::SeqCst);
+                let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "DB内Grep".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
+                    continue;
+                };
+                match sess.grep_database(&owner, &keyword) {
+                    Ok(hits) => send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::DbGrepFinished { keyword, hits },
+                    ),
+                    Err(e) => send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "DB内Grep".to_string(),
+                            message: format!("{e:#}"),
+                        },
+                    ),
+                }
+            }
         }
     }
 }
@@ -1153,6 +1196,7 @@ mod tests {
                 where_clause: where_clause.to_string(),
                 order_by: order_by.to_string(),
                 columns: Vec::new(),
+                col_editable: Vec::new(),
                 row_keys: Vec::new(),
                 result: ResultSet::empty(0),
             })
