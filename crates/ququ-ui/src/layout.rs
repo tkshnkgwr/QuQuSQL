@@ -2,18 +2,26 @@
 
 use crate::browser::{render_object_detail_pane, render_object_list_pane};
 use crate::dialogs::{
-    open_disconnect_confirm, open_settings_dialog, render_confirm_modal, render_login_dialog,
-    render_settings_dialog, render_version_dialog,
+    BindSubmitResult, open_disconnect_confirm, open_settings_dialog, render_bind_dialog,
+    render_confirm_modal, render_login_dialog, render_settings_dialog, render_version_dialog,
 };
-use crate::editor::render_editor_pane;
+use crate::editor::{
+    format_active_sql, indent_selection, refresh_completion_items, render_editor_pane,
+    toggle_block_comment, toggle_line_comment, transform_selection_case,
+};
 use crate::grid::render_result_grid;
 use crate::state::{
     AppAction, BottomTab, ConfirmAction, ConfirmModal, SqlTab, UiState,
 };
 use crate::theme::{AppTheme, env_color, profile_accent_color};
 use egui::{Align, Color32, Key, Modifiers, RichText, Sense, Ui};
+use ququ_core::{
+    LineEnding, SqlDialect, SqlLibNode, TextEncoding, detect_and_decode_text, encode_text,
+};
 use ququ_sql::{
-    StatementKind, analyze_statement, is_dml_without_where, split_statements, statement_at_offset,
+    BindValue, BindValueType, StatementKind, analyze_statement, apply_bind_variables,
+    extract_bind_directives_from_script, extract_bind_variables, is_dml_without_where,
+    parameter_hint_at_cursor, split_statements, statement_at_offset,
 };
 use std::fs;
 
@@ -68,6 +76,76 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
                     state.find_replace.show_replace = true;
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui.button("行コメント切替 (-- / Ctrl+/)").clicked() {
+                    if let Some(tab) = state.active_tab_mut() {
+                        toggle_line_comment(tab);
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("ブロックコメント切替 (/* ... */)").clicked() {
+                    if let Some(tab) = state.active_tab_mut() {
+                        toggle_block_comment(tab);
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("インデントを増やす").clicked() {
+                    if let Some(tab) = state.active_tab_mut() {
+                        indent_selection(tab, false);
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("インデントを減らす").clicked() {
+                    if let Some(tab) = state.active_tab_mut() {
+                        indent_selection(tab, true);
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("選択範囲を大文字へ変換").clicked() {
+                    if let Some(tab) = state.active_tab_mut() {
+                        transform_selection_case(tab, true);
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("選択範囲を小文字へ変換").clicked() {
+                    if let Some(tab) = state.active_tab_mut() {
+                        transform_selection_case(tab, false);
+                    }
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("SQL を整形 (Ctrl+Shift+F)").clicked() {
+                    if let Some(tab) = state.active_tab_mut() {
+                        format_active_sql(tab);
+                        state.status_notice = Some("SQL を整形しました。".to_string());
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("コード補完を表示 (Ctrl+Space)").clicked() {
+                    if let Some(tab) = state.tabs.get(state.active_tab) {
+                        refresh_completion_items(
+                            tab,
+                            &mut state.completion,
+                            &state.objects,
+                            &state.selected_owner,
+                            &mut actions,
+                        );
+                        state.completion.open = !state.completion.items.is_empty();
+                        state.completion.selected_idx = 0;
+                    }
+                    ui.close_menu();
+                }
+                if ui.button("パラメータヒントを表示 (Ctrl+Shift+Space)").clicked() {
+                    if let Some(tab) = state.active_tab_ref() {
+                        state.completion.param_hint =
+                            parameter_hint_at_cursor(&tab.text, tab.cursor_byte_offset)
+                                .map(|h| format!("{} — {}", h.signature, h.description))
+                                .or_else(|| {
+                                    Some("カーソル位置に関数呼び出しが見つかりません。".to_string())
+                                });
+                    }
+                    ui.close_menu();
+                }
             });
 
             ui.menu_button("SQL(Q)", |ui| {
@@ -90,6 +168,23 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
                     .clicked()
                 {
                     request_execute_script(state, &mut actions);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(state.busy, egui::Button::new("⏹ 実行中断 (Esc)"))
+                    .clicked()
+                {
+                    actions.push(AppAction::CancelQuery);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        connected && !state.busy,
+                        egui::Button::new("実行計画を表示 (F9)"),
+                    )
+                    .clicked()
+                {
+                    request_explain_plan(state, &mut actions);
                     ui.close_menu();
                 }
                 ui.separator();
@@ -115,6 +210,18 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
             ui.menu_button("表示(V)", |ui| {
                 if ui
                     .checkbox(&mut state.window_state.show_browser, "オブジェクトブラウザ (F8)")
+                    .clicked()
+                {
+                    ui.close_menu();
+                }
+                if ui
+                    .checkbox(&mut state.editor_opts.show_ruler, "上部カラムルーラーを表示")
+                    .clicked()
+                {
+                    ui.close_menu();
+                }
+                if ui
+                    .checkbox(&mut state.editor_opts.show_invisibles, "空白・タブを可視化")
                     .clicked()
                 {
                     ui.close_menu();
@@ -228,6 +335,19 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
             {
                 request_execute_script(state, &mut actions);
             }
+            if state.busy {
+                let stop_btn = egui::Button::new(
+                    RichText::new("⏹ 停止 (Esc)").color(Color32::WHITE).strong(),
+                )
+                .fill(Color32::from_rgb(200, 45, 45));
+                if ui
+                    .add(stop_btn)
+                    .on_hover_text("実行中のクエリを中断します (Esc)")
+                    .clicked()
+                {
+                    actions.push(AppAction::CancelQuery);
+                }
+            }
             if ui
                 .add_enabled(
                     connected && !state.busy && !state.read_only_session,
@@ -243,8 +363,25 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
             {
                 actions.push(AppAction::Rollback);
             }
+            if ui
+                .add_enabled(connected && !state.busy, egui::Button::new("実行計画"))
+                .on_hover_text("カーソル位置の SQL の実行計画 (Explain Plan) を表示 (F9)")
+                .clicked()
+            {
+                request_explain_plan(state, &mut actions);
+            }
             ui.separator();
 
+            if ui
+                .button("SQL整形")
+                .on_hover_text("選択範囲またはタブ全体の SQL を整形 (Ctrl+Shift+F)")
+                .clicked()
+            {
+                if let Some(tab) = state.active_tab_mut() {
+                    format_active_sql(tab);
+                    state.status_notice = Some("SQL を整形しました。".to_string());
+                }
+            }
             if ui.button("検索/置換").clicked() {
                 state.find_replace.open = !state.find_replace.open;
             }
@@ -281,9 +418,45 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
     // 4. 最下部ステータスバー
     egui::TopBottomPanel::bottom("status_bar_panel").show(ctx, |ui| {
         ui.horizontal(|ui| {
+            let mut change_enc: Option<TextEncoding> = None;
+            let mut change_eol: Option<LineEnding> = None;
             if let Some(tab) = state.active_tab_ref() {
-                ui.label(RichText::new(&tab.encoding_label).small());
+                ui.menu_button(RichText::new(&tab.encoding_label).small(), |ui| {
+                    ui.label(RichText::new("保存時の文字コード").small().strong());
+                    let cur_enc = TextEncoding::from_id(&tab.encoding);
+                    for &enc in TextEncoding::all() {
+                        if ui.selectable_label(cur_enc == enc, enc.label()).clicked() {
+                            change_enc = Some(enc);
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("保存時の改行コード").small().strong());
+                    let cur_eol = LineEnding::from_id(&tab.line_ending);
+                    for &eol in LineEnding::all() {
+                        if ui.selectable_label(cur_eol == eol, eol.label()).clicked() {
+                            change_eol = Some(eol);
+                            ui.close_menu();
+                        }
+                    }
+                });
                 ui.separator();
+            }
+            if let Some(enc) = change_enc
+                && let Some(tab) = state.active_tab_mut()
+            {
+                tab.encoding = enc.as_id().to_string();
+                tab.refresh_encoding_label();
+                tab.dirty = true;
+                state.status_notice = Some(format!("文字コードを {} に変更しました。", enc.label()));
+            }
+            if let Some(eol) = change_eol
+                && let Some(tab) = state.active_tab_mut()
+            {
+                tab.line_ending = eol.as_id().to_string();
+                tab.refresh_encoding_label();
+                tab.dirty = true;
+                state.status_notice = Some(format!("改行コードを {} に変更しました。", eol.label()));
             }
 
             match &state.active_profile {
@@ -411,9 +584,19 @@ pub fn render_main_ui(ctx: &egui::Context, state: &mut UiState, theme: &AppTheme
         }
     });
 
-    // 6. モーダル（接続ダイアログ・安全確認モーダル・バージョン情報ダイアログ）
+    // 6. モーダル（接続ダイアログ・設定ダイアログ・バインド変数入力・安全確認・バージョン情報）
     render_login_dialog(ctx, state, theme, &mut actions);
     render_settings_dialog(ctx, state, &mut actions);
+    if let Some(bind_res) = render_bind_dialog(ctx, state) {
+        match bind_res {
+            BindSubmitResult::Single(sql) => {
+                execute_single_sql_with_guards(state, sql, &mut actions);
+            }
+            BindSubmitResult::Script(stmts) => {
+                request_execute_script_statements(state, stmts, &mut actions);
+            }
+        }
+    }
     render_confirm_modal(ctx, state, &mut actions);
     render_version_dialog(ctx, state);
 
@@ -454,14 +637,28 @@ fn render_left_area(
             let active_idx = state.active_tab;
             if active_idx < state.tabs.len() {
                 let mut find_replace = std::mem::take(&mut state.find_replace);
+                let mut editor_opts = std::mem::take(&mut state.editor_opts);
+                let mut completion = std::mem::take(&mut state.completion);
+                let mut pending_jump = state.pending_editor_jump.take();
+                let objects_snapshot = state.objects.clone();
+                let selected_owner = state.selected_owner.clone();
                 render_editor_pane(
                     ui,
                     &mut state.tabs[active_idx],
                     &mut find_replace,
+                    &mut editor_opts,
+                    &mut completion,
+                    &objects_snapshot,
+                    &selected_owner,
+                    &mut pending_jump,
                     theme,
                     font_size,
+                    actions,
                 );
                 state.find_replace = find_replace;
+                state.editor_opts = editor_opts;
+                state.completion = completion;
+                state.pending_editor_jump = pending_jump;
             }
         },
     );
@@ -478,7 +675,7 @@ fn render_left_area(
             (state.window_state.left_split_ratio + delta).clamp(0.2, 0.85);
     }
 
-    // 左下ペイン：ログ / 結果グリッド
+    // 左下ペイン：ログ / 結果グリッド / 実行計画 / 実行履歴 / SQL ライブラリ
     ui.allocate_new_ui(
         egui::UiBuilder::new().id_salt("left_bottom_pane").max_rect(bottom_rect),
         |ui| {
@@ -489,12 +686,22 @@ fn render_left_area(
                     None => "結果グリッド".to_string(),
                 };
                 ui.selectable_value(&mut state.bottom_tab, BottomTab::Grid, grid_label);
+                ui.selectable_value(&mut state.bottom_tab, BottomTab::Explain, "実行計画");
+                ui.selectable_value(
+                    &mut state.bottom_tab,
+                    BottomTab::History,
+                    format!("実行履歴 ({})", state.query_history.len()),
+                );
+                ui.selectable_value(&mut state.bottom_tab, BottomTab::SqlLib, "SQLライブラリ");
             });
             ui.separator();
 
             match state.bottom_tab {
                 BottomTab::Log => render_log_pane(ui, state, theme),
                 BottomTab::Grid => render_result_grid(ui, state, theme, actions),
+                BottomTab::Explain => render_explain_pane(ui, state, theme),
+                BottomTab::History => render_history_pane(ui, state, theme, actions),
+                BottomTab::SqlLib => render_sql_lib_pane(ui, state, theme, actions),
             }
         },
     );
@@ -505,6 +712,9 @@ fn render_sql_tab_bar(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
     let tab_count = state.tabs.len();
     let mut switch_to = None;
     let mut close_idx = None;
+    let mut dup_idx = None;
+    let mut move_left_idx = None;
+    let mut move_right_idx = None;
     let mut scroll_delta = 0.0_f32;
     let mut add_tab = false;
 
@@ -608,6 +818,40 @@ fn render_sql_tab_bar(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
                                                 if lbl.clicked() {
                                                     switch_to = Some(idx);
                                                 }
+                                                lbl.context_menu(|ui| {
+                                                    if ui.button("タブを複製").clicked() {
+                                                        dup_idx = Some(idx);
+                                                        ui.close_menu();
+                                                    }
+                                                    if ui
+                                                        .add_enabled(idx > 0, egui::Button::new("左へ移動"))
+                                                        .clicked()
+                                                    {
+                                                        move_left_idx = Some(idx);
+                                                        ui.close_menu();
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            idx + 1 < tab_count,
+                                                            egui::Button::new("右へ移動"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        move_right_idx = Some(idx);
+                                                        ui.close_menu();
+                                                    }
+                                                    ui.separator();
+                                                    if ui
+                                                        .add_enabled(
+                                                            tab_count > 1,
+                                                            egui::Button::new("タブを閉じる"),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        close_idx = Some(idx);
+                                                        ui.close_menu();
+                                                    }
+                                                });
 
                                                 // Zed 風の各タブ閉じるボタン（×）
                                                 let close_btn = egui::Button::new(
@@ -664,6 +908,15 @@ fn render_sql_tab_bar(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
     if let Some(i) = switch_to {
         state.active_tab = i;
     }
+    if let Some(i) = dup_idx {
+        state.duplicate_tab(i);
+    }
+    if let Some(i) = move_left_idx {
+        state.move_tab_left(i);
+    }
+    if let Some(i) = move_right_idx {
+        state.move_tab_right(i);
+    }
     if let Some(i) = close_idx {
         state.close_tab(i);
     }
@@ -674,10 +927,15 @@ fn render_sql_tab_bar(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
     }
 }
 
-/// 左下ペインの実行ログタブを描画する（右クリックでログのコピー・クリアに対応）。
+/// 左下ペインの実行ログタブを描画する（エラー行クリックでエディタジャンプ、右クリックでコピー・クリア）。
 fn render_log_pane(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
     let mut copy_logs = false;
     let mut clear_logs = false;
+    let mut jump_target: Option<(usize, usize)> = None;
+    let editor_text = state
+        .active_tab_ref()
+        .map(|t| t.text.clone())
+        .unwrap_or_default();
     let log_rect = ui.available_rect_before_wrap();
 
     egui::ScrollArea::both()
@@ -704,11 +962,37 @@ fn render_log_pane(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
                     } else {
                         theme.identifier
                     };
-                    ui.label(
-                        RichText::new(&entry.summary)
-                            .monospace()
-                            .color(summary_color),
-                    );
+                    if entry.is_error
+                        && let Some((line, col)) =
+                            extract_error_location(&entry.summary, &editor_text)
+                    {
+                        let resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{}  [→ {}行 {}列へジャンプ]",
+                                        entry.summary, line, col
+                                    ))
+                                    .monospace()
+                                    .underline()
+                                    .color(summary_color),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(format!(
+                                "クリックでエディタの {line} 行 {col} 列へ移動します"
+                            ));
+                        if resp.clicked() {
+                            jump_target = Some((line, col));
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(&entry.summary)
+                                .monospace()
+                                .color(summary_color),
+                        );
+                    }
                     ui.label(
                         RichText::new(
                             "------------------------------------------------------------",
@@ -719,6 +1003,11 @@ fn render_log_pane(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
                 }
             }
         });
+
+    if let Some((line, col)) = jump_target {
+        state.pending_editor_jump = Some((line, col));
+        state.status_notice = Some(format!("エラー箇所 ({line} 行, {col} 列) へ移動しました。"));
+    }
 
     // ペイン全体（右側の余白を含む）のどこを右クリックしてもメニューを開く
     let resp = ui.interact(
@@ -752,6 +1041,266 @@ fn render_log_pane(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
     if clear_logs {
         state.logs.clear();
         state.status_notice = Some("実行ログをクリアしました。".to_string());
+    }
+}
+
+/// 左下ペイン：実行計画（Explain Plan）タブを描画する。
+fn render_explain_pane(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) {
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!state.explain_plan_text.is_empty(), egui::Button::new("コピー"))
+            .clicked()
+        {
+            ui.ctx().copy_text(state.explain_plan_text.clone());
+            state.status_notice = Some("実行計画をクリップボードへコピーしました。".to_string());
+        }
+        if ui
+            .add_enabled(!state.explain_plan_text.is_empty(), egui::Button::new("クリア"))
+            .clicked()
+        {
+            state.explain_plan_text.clear();
+        }
+        ui.label(
+            RichText::new("F9 またはツールバー「実行計画」でカーソル位置の SQL を解析します")
+                .small()
+                .color(theme.null_fg),
+        );
+    });
+    ui.separator();
+
+    egui::ScrollArea::both()
+        .id_salt("explain_plan_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if state.explain_plan_text.is_empty() {
+                ui.label(
+                    RichText::new("実行計画はまだ取得されていません。")
+                        .small()
+                        .color(theme.null_fg),
+                );
+            } else {
+                let mut text_view = state.explain_plan_text.as_str();
+                ui.add(
+                    egui::TextEdit::multiline(&mut text_view)
+                        .code_editor()
+                        .frame(false)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+        });
+}
+
+/// 左下ペイン：SQL 実行履歴タブ（検索・挿入・新規タブで開く・クリア）を描画する。
+fn render_history_pane(
+    ui: &mut Ui,
+    state: &mut UiState,
+    theme: &AppTheme,
+    actions: &mut Vec<AppAction>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("検索:").small());
+        ui.add(
+            egui::TextEdit::singleline(&mut state.history_filter)
+                .desired_width(240.0)
+                .hint_text("SQL や接続先で絞り込み..."),
+        );
+        if !state.history_filter.is_empty() && ui.small_button("×").clicked() {
+            state.history_filter.clear();
+        }
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(!state.query_history.is_empty(), egui::Button::new("履歴クリア"))
+                .clicked()
+            {
+                actions.push(AppAction::ClearQueryHistory);
+            }
+        });
+    });
+    ui.separator();
+
+    let needle = state.history_filter.trim().to_ascii_lowercase();
+    let mut insert_sql: Option<String> = None;
+    let mut open_new_tab_sql: Option<String> = None;
+    let mut copy_sql: Option<String> = None;
+
+    egui::ScrollArea::vertical()
+        .id_salt("query_history_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let filtered: Vec<_> = state
+                .query_history
+                .iter()
+                .filter(|h| {
+                    needle.is_empty()
+                        || h.sql.to_ascii_lowercase().contains(&needle)
+                        || h.target.to_ascii_lowercase().contains(&needle)
+                        || h.summary.to_ascii_lowercase().contains(&needle)
+                })
+                .collect();
+
+            if filtered.is_empty() {
+                ui.label(
+                    RichText::new("一致する実行履歴はありません。")
+                        .small()
+                        .color(theme.null_fg),
+                );
+                return;
+            }
+
+            for entry in filtered {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(4, 3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{} [{}]", entry.executed_at, entry.target))
+                                    .small()
+                                    .color(theme.log_timestamp),
+                            );
+                            let sum_color = if entry.is_error {
+                                theme.log_error
+                            } else {
+                                theme.null_fg
+                            };
+                            ui.label(RichText::new(&entry.summary).small().color(sum_color));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("コピー").clicked() {
+                                    copy_sql = Some(entry.sql.clone());
+                                }
+                                if ui.small_button("新規タブ").clicked() {
+                                    open_new_tab_sql = Some(entry.sql.clone());
+                                }
+                                if ui.small_button("挿入").clicked() {
+                                    insert_sql = Some(entry.sql.clone());
+                                }
+                            });
+                        });
+                        let preview = entry.sql.lines().take(3).collect::<Vec<_>>().join(" ");
+                        ui.label(RichText::new(preview).monospace().small());
+                    });
+                ui.separator();
+            }
+        });
+
+    if let Some(sql) = insert_sql {
+        state.insert_into_active_editor(&format!("{sql}\n"));
+        state.status_notice = Some("履歴から SQL をエディタへ挿入しました。".to_string());
+    }
+    if let Some(sql) = open_new_tab_sql {
+        state.add_tab_with_content("History.sql", sql, true);
+        state.status_notice = Some("履歴から新規 SQL タブを開きました。".to_string());
+    }
+    if let Some(sql) = copy_sql {
+        ui.ctx().copy_text(sql);
+        state.status_notice = Some("履歴の SQL をコピーしました。".to_string());
+    }
+}
+
+/// 左下ペイン：SQL ライブラリタブ（`%APPDATA%\QuQuSQL\sql_lib\` ツリー表示）を描画する。
+fn render_sql_lib_pane(
+    ui: &mut Ui,
+    state: &mut UiState,
+    theme: &AppTheme,
+    actions: &mut Vec<AppAction>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("検索:").small());
+        ui.add(
+            egui::TextEdit::singleline(&mut state.sql_lib_filter)
+                .desired_width(200.0)
+                .hint_text("ファイル名で絞り込み..."),
+        );
+        if ui.small_button("再読込").clicked() {
+            actions.push(AppAction::RefreshSqlLib);
+        }
+        if ui.small_button("フォルダを開く").clicked() {
+            actions.push(AppAction::OpenSqlLibDir);
+        }
+    });
+    ui.separator();
+
+    let filter = state.sql_lib_filter.trim().to_ascii_lowercase();
+    let nodes = state.sql_lib_nodes.clone();
+    let mut insert_path: Option<std::path::PathBuf> = None;
+    let mut open_tab_path: Option<std::path::PathBuf> = None;
+
+    egui::ScrollArea::vertical()
+        .id_salt("sql_lib_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if nodes.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "SQL ライブラリ（%APPDATA%\\QuQuSQL\\sql_lib\\）に .sql ファイルがありません。「フォルダを開く」からファイルを配置して「再読込」を押してください。",
+                    )
+                    .small()
+                    .color(theme.null_fg),
+                );
+                return;
+            }
+            render_sql_lib_nodes(ui, &nodes, &filter, &mut insert_path, &mut open_tab_path);
+        });
+
+    if let Some(path) = insert_path
+        && let Ok(bytes) = fs::read(&path)
+    {
+        let (text, _, _) = decode_sql_bytes(&bytes, &state.config.default_line_ending);
+        state.insert_into_active_editor(&text);
+        state.status_notice = Some(format!(
+            "SQL ライブラリ「{}」を挿入しました。",
+            path.file_name().and_then(|s| s.to_str()).unwrap_or("")
+        ));
+    }
+    if let Some(path) = open_tab_path
+        && let Ok(bytes) = fs::read(&path)
+    {
+        let (text, enc, eol) = decode_sql_bytes(&bytes, &state.config.default_line_ending);
+        let id = state.next_tab_id;
+        state.next_tab_id += 1;
+        let title = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Lib.sql")
+            .to_string();
+        let mut tab = SqlTab::new_with_format(id, title, text, &enc, &eol);
+        tab.file_path = Some(path);
+        state.tabs.push(tab);
+        state.active_tab = state.tabs.len() - 1;
+    }
+}
+
+/// SQL ライブラリツリーを再帰描画する補助関数。
+fn render_sql_lib_nodes(
+    ui: &mut Ui,
+    nodes: &[SqlLibNode],
+    filter: &str,
+    insert_path: &mut Option<std::path::PathBuf>,
+    open_tab_path: &mut Option<std::path::PathBuf>,
+) {
+    for node in nodes {
+        match node {
+            SqlLibNode::Dir { name, children, .. } => {
+                egui::CollapsingHeader::new(format!("📁 {name}"))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        render_sql_lib_nodes(ui, children, filter, insert_path, open_tab_path);
+                    });
+            }
+            SqlLibNode::File { name, path } => {
+                if !filter.is_empty() && !name.to_ascii_lowercase().contains(filter) {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("📄 {name}")).monospace().small());
+                    if ui.small_button("挿入").clicked() {
+                        *insert_path = Some(path.clone());
+                    }
+                    if ui.small_button("開く").clicked() {
+                        *open_tab_path = Some(path.clone());
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -814,16 +1363,17 @@ fn render_right_area(
     ui.allocate_new_ui(
         egui::UiBuilder::new().id_salt("right_bottom_pane").max_rect(bottom_rect),
         |ui| {
-            render_object_detail_pane(ui, state, theme);
+            render_object_detail_pane(ui, state, theme, actions);
         },
     );
 }
 
-/// グローバルショートカットキー（F5 / Ctrl+Enter / Ctrl+Shift+Enter / Ctrl+F / Ctrl+H / Ctrl+N/O/S / Ctrl+, / F8）を処理する。
+/// グローバルショートカットキー（F5 / Ctrl+Enter / Ctrl+Shift+Enter / Esc / F9 / Ctrl+Shift+F / Ctrl+/ / Ctrl+F / Ctrl+H / Ctrl+N/O/S / Ctrl+, / F8）を処理する。
 fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<AppAction>) {
     if state.confirm_modal.is_some()
         || state.login_dialog.open
         || state.settings_dialog.open
+        || state.bind_dialog.open
         || state.show_version_dialog
     {
         return;
@@ -832,6 +1382,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
     let (
         exec_script_pressed,
         exec_pressed,
+        cancel_pressed,
+        explain_pressed,
+        format_pressed,
+        comment_pressed,
         find_pressed,
         replace_pressed,
         new_tab,
@@ -842,6 +1396,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
     ) = ctx.input_mut(|i| {
         let exec_script = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Enter);
         let exec = i.key_pressed(Key::F5) || i.consume_key(Modifiers::CTRL, Key::Enter);
+        let cancel = state.busy && i.key_pressed(Key::Escape);
+        let explain = i.key_pressed(Key::F9);
+        let fmt = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::F);
+        let cmt = i.consume_key(Modifiers::CTRL, Key::Slash);
         let find = i.consume_key(Modifiers::CTRL, Key::F);
         let repl = i.consume_key(Modifiers::CTRL, Key::H);
         let new_t = i.consume_key(Modifiers::CTRL, Key::N);
@@ -852,6 +1410,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
         (
             exec_script,
             exec,
+            cancel,
+            explain,
+            fmt,
+            cmt,
             find,
             repl,
             new_t,
@@ -862,10 +1424,22 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
         )
     });
 
+    if cancel_pressed {
+        actions.push(AppAction::CancelQuery);
+    }
     if exec_script_pressed && state.active_profile.is_some() && !state.busy {
         request_execute_script(state, actions);
     } else if exec_pressed && state.active_profile.is_some() && !state.busy {
         request_execute_current_sql(state, actions);
+    } else if explain_pressed && state.active_profile.is_some() && !state.busy {
+        request_explain_plan(state, actions);
+    }
+    if format_pressed && let Some(tab) = state.active_tab_mut() {
+        format_active_sql(tab);
+        state.status_notice = Some("SQL を整形しました。".to_string());
+    }
+    if comment_pressed && let Some(tab) = state.active_tab_mut() {
+        toggle_line_comment(tab);
     }
     if find_pressed {
         state.find_replace.open = true;
@@ -892,13 +1466,54 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
     }
 }
 
-/// 選択範囲またはカーソル位置の SQL 文を抽出し、各種安全ガードを通した上で実行要求を発行する。
+/// カーソル位置または選択範囲の SQL の実行計画（Explain Plan）取得を要求する。
+fn request_explain_plan(state: &mut UiState, actions: &mut Vec<AppAction>) {
+    let Some(tab) = state.active_tab_ref() else {
+        return;
+    };
+    let raw = if let Some((a, b)) = tab.selection_byte_range {
+        tab.text[a.min(tab.text.len())..b.min(tab.text.len())]
+            .trim()
+            .to_string()
+    } else if let Some(stmt) = statement_at_offset(&tab.text, tab.cursor_byte_offset) {
+        stmt.sql.to_string()
+    } else {
+        return;
+    };
+    let (clean, pre_binds) = extract_bind_directives_from_script(&raw);
+    let sql = if pre_binds.is_empty() {
+        clean.trim().to_string()
+    } else {
+        apply_bind_variables(&clean, &pre_binds, current_sql_dialect(state))
+            .trim()
+            .to_string()
+    };
+    if sql.is_empty() {
+        return;
+    }
+    state.bottom_tab = BottomTab::Explain;
+    actions.push(AppAction::ExplainPlan { sql });
+}
+
+fn current_sql_dialect(state: &UiState) -> SqlDialect {
+    match state
+        .active_profile
+        .as_ref()
+        .map(|p| p.db_type)
+        .unwrap_or(ququ_core::DbType::Sqlite)
+    {
+        ququ_core::DbType::Oracle => SqlDialect::Oracle,
+        ququ_core::DbType::Sqlite => SqlDialect::Sqlite,
+    }
+}
+
+/// 選択範囲またはカーソル位置の SQL 文を抽出し、バインド変数検出・各種安全ガードを通した上で実行要求を発行する。
 fn request_execute_current_sql(state: &mut UiState, actions: &mut Vec<AppAction>) {
     let Some(tab) = state.active_tab_ref() else {
         return;
     };
 
-    let sql_to_run = if let Some((a, b)) = tab.selection_byte_range {
+    let raw_sql = if let Some((a, b)) = tab.selection_byte_range {
         tab.text[a.min(tab.text.len())..b.min(tab.text.len())]
             .trim()
             .to_string()
@@ -908,6 +1523,65 @@ fn request_execute_current_sql(state: &mut UiState, actions: &mut Vec<AppAction>
         return;
     };
 
+    // タブ全体の `!bind` ディレクティブを先に読み込み、対象文へ適用する
+    let (_, tab_binds) = extract_bind_directives_from_script(&tab.text);
+    let (clean_sql, local_binds) = extract_bind_directives_from_script(&raw_sql);
+    let mut merged_binds = tab_binds;
+    merged_binds.extend(local_binds);
+
+    let dialect = current_sql_dialect(state);
+    let sql_after_directives = if merged_binds.is_empty() {
+        clean_sql.trim().to_string()
+    } else {
+        apply_bind_variables(&clean_sql, &merged_binds, dialect)
+            .trim()
+            .to_string()
+    };
+
+    if sql_after_directives.is_empty() {
+        return;
+    }
+
+    // 未解決の `:var_name` バインド変数が残っていれば入力モーダルを開く
+    let remaining_vars = extract_bind_variables(&sql_after_directives);
+    if !remaining_vars.is_empty() {
+        open_bind_dialog_for_single(state, sql_after_directives, remaining_vars);
+        return;
+    }
+
+    execute_single_sql_with_guards(state, sql_after_directives, actions);
+}
+
+/// 単文実行向けのバインド変数入力モーダルを開く（前回入力値を復元）。
+fn open_bind_dialog_for_single(state: &mut UiState, sql_template: String, var_names: Vec<String>) {
+    let vars = var_names
+        .into_iter()
+        .map(|name| {
+            let prev = state
+                .bind_dialog
+                .last_values
+                .get(&name.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or(BindValue {
+                    value_type: BindValueType::String,
+                    raw_value: String::new(),
+                });
+            (name, prev)
+        })
+        .collect();
+    state.bind_dialog.is_script = false;
+    state.bind_dialog.sql_template = sql_template;
+    state.bind_dialog.script_statements.clear();
+    state.bind_dialog.vars = vars;
+    state.bind_dialog.open = true;
+}
+
+/// 1 文の展開済み SQL に対し、各種安全ガード（Read-Only・COMMIT・WHERE なし DML・暗黙コミット DDL・本番確認）を通して実行する。
+fn execute_single_sql_with_guards(
+    state: &mut UiState,
+    sql_to_run: String,
+    actions: &mut Vec<AppAction>,
+) {
     if sql_to_run.is_empty() {
         return;
     }
@@ -1052,7 +1726,15 @@ fn request_execute_script(state: &mut UiState, actions: &mut Vec<AppAction>) {
         tab.text.as_str()
     };
 
-    let statements: Vec<String> = split_statements(source_text)
+    let (clean_script, pre_binds) = extract_bind_directives_from_script(source_text);
+    let dialect = current_sql_dialect(state);
+    let applied_script = if pre_binds.is_empty() {
+        clean_script
+    } else {
+        apply_bind_variables(&clean_script, &pre_binds, dialect)
+    };
+
+    let statements: Vec<String> = split_statements(&applied_script)
         .into_iter()
         .map(|s| s.sql.to_string())
         .filter(|s| !s.is_empty())
@@ -1060,6 +1742,40 @@ fn request_execute_script(state: &mut UiState, actions: &mut Vec<AppAction>) {
 
     if statements.is_empty() {
         state.status_notice = Some("実行対象の SQL 文がありません。".to_string());
+        return;
+    }
+
+    // スクリプト内に未解決バインド変数が含まれていれば一括入力モーダルを開く
+    let mut all_vars = Vec::new();
+    let mut seen_vars = std::collections::HashSet::new();
+    for s in &statements {
+        for v in extract_bind_variables(s) {
+            if seen_vars.insert(v.to_ascii_lowercase()) {
+                all_vars.push(v);
+            }
+        }
+    }
+    if !all_vars.is_empty() {
+        let vars = all_vars
+            .into_iter()
+            .map(|name| {
+                let prev = state
+                    .bind_dialog
+                    .last_values
+                    .get(&name.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or(BindValue {
+                        value_type: BindValueType::String,
+                        raw_value: String::new(),
+                    });
+                (name, prev)
+            })
+            .collect();
+        state.bind_dialog.is_script = true;
+        state.bind_dialog.sql_template.clear();
+        state.bind_dialog.script_statements = statements;
+        state.bind_dialog.vars = vars;
+        state.bind_dialog.open = true;
         return;
     }
     if statements.len() == 1 {
@@ -1284,42 +2000,72 @@ fn save_active_tab(state: &mut UiState, force_dialog: bool) {
     }
 }
 
-/// 読み込んだバイト列から UTF-8 BOM の有無・改行コードを判別し、エディタ内部表現（LF）へ変換する。
+/// 読み込んだバイト列から文字コード（UTF-8 / UTF-8 BOM / Shift_JIS / EUC-JP）と改行コードを自動判別し、エディタ内部表現（LF）へ変換する。
 fn decode_sql_bytes(bytes: &[u8], fallback_eol: &str) -> (String, String, String) {
-    let (encoding, body) = if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        ("utf-8-bom".to_string(), stripped)
-    } else {
-        ("utf-8".to_string(), bytes)
-    };
-    let raw = String::from_utf8_lossy(body);
-    let line_ending = if raw.contains("\r\n") {
-        "crlf".to_string()
-    } else if raw.contains('\n') {
-        "lf".to_string()
-    } else if raw.contains('\r') {
-        "cr".to_string()
-    } else {
-        crate::state::normalize_line_ending(fallback_eol)
-    };
-    // egui::TextEdit 内部は LF 統一が安定するため読込時に正規化する
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    (normalized, encoding, line_ending)
+    let (text, enc, eol) = detect_and_decode_text(bytes, fallback_eol);
+    (text, enc.as_id().to_string(), eol.as_id().to_string())
 }
 
-/// エディタ本文を指定の文字コード（UTF-8 / UTF-8 BOM）および改行コード（CRLF / LF / CR）へ変換する。
+/// エディタ本文を指定の文字コード（UTF-8 / UTF-8 BOM / Shift_JIS / EUC-JP）および改行コード（CRLF / LF / CR）へ変換する。
 fn encode_sql_bytes(text: &str, encoding: &str, line_ending: &str) -> Vec<u8> {
-    let lf_only = text.replace("\r\n", "\n").replace('\r', "\n");
-    let converted = match line_ending.to_ascii_lowercase().as_str() {
-        "lf" => lf_only,
-        "cr" => lf_only.replace('\n', "\r"),
-        _ => lf_only.replace('\n', "\r\n"),
-    };
-    let mut out = Vec::with_capacity(converted.len() + 3);
-    if encoding.eq_ignore_ascii_case("utf-8-bom") {
-        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    encode_text(
+        text,
+        TextEncoding::from_id(encoding),
+        LineEnding::from_id(line_ending),
+    )
+}
+
+/// エラーメッセージから 1 始まりの `(行, 列)` を抽出する。
+///
+/// Oracle の `line N, column M` / `line N` や汎用 `N行目`、さらに SQLite の `near "TOKEN"`
+/// 形式については現在のエディタ本文から該当トークンの行・列位置を特定する。
+pub fn extract_error_location(summary: &str, editor_text: &str) -> Option<(usize, usize)> {
+    // 1. "line 12, column 5" / "line 12 col 5" / "line 12"
+    if let Ok(re) = regex::Regex::new(r"(?i)\bline\s+(\d+)(?:\s*,\s*(?:column|col)\s+(\d+))?")
+        && let Some(caps) = re.captures(summary)
+        && let Ok(line) = caps[1].parse::<usize>()
+    {
+        let col = caps
+            .get(2)
+            .and_then(|m| m.as_str().parse::<usize>().ok())
+            .unwrap_or(1);
+        return Some((line.max(1), col.max(1)));
     }
-    out.extend_from_slice(converted.as_bytes());
-    out
+
+    // 2. 日本語表記 "12行目 5列目" / "12行"
+    if let Ok(re) = regex::Regex::new(r"(\d+)\s*行(?:目)?(?:\s*[,、]?\s*(\d+)\s*列)?")
+        && let Some(caps) = re.captures(summary)
+        && let Ok(line) = caps[1].parse::<usize>()
+    {
+        let col = caps
+            .get(2)
+            .and_then(|m| m.as_str().parse::<usize>().ok())
+            .unwrap_or(1);
+        return Some((line.max(1), col.max(1)));
+    }
+
+    // 3. SQLite の `near "xxx": syntax error` や `no such column: xxx` のトークン位置検索
+    if let Ok(re) = regex::Regex::new(r#"(?i)near\s+"([^"]+)""#)
+        && let Some(caps) = re.captures(summary)
+    {
+        let token = &caps[1];
+        if !token.is_empty()
+            && let Some(byte_idx) = editor_text.find(token)
+        {
+            return Some(byte_offset_to_line_col(editor_text, byte_idx));
+        }
+    }
+
+    None
+}
+
+/// バイトオフセットから 1 始まりの `(行, 列)` を算出する補助関数。
+fn byte_offset_to_line_col(s: &str, byte_offset: usize) -> (usize, usize) {
+    let prefix = &s[..byte_offset.min(s.len())];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let last_nl = prefix.rfind('\n').map_or(0, |idx| idx + 1);
+    let col = prefix[last_nl..].chars().count() + 1;
+    (line, col)
 }
 
 /// 選択統計の浮動小数点数を小数点以下最大 4 桁で整形し、末尾の冗長なゼロを省く。
@@ -1364,5 +2110,26 @@ mod tests {
 
         let lf_bytes = encode_sql_bytes("A\r\nB", "utf-8", "lf");
         assert_eq!(lf_bytes, b"A\nB");
+    }
+
+    #[test]
+    fn extracts_error_locations_from_oracle_and_sqlite_messages() {
+        assert_eq!(
+            extract_error_location("ORA-00904: invalid identifier at line 3, column 15", ""),
+            Some((3, 15))
+        );
+        assert_eq!(
+            extract_error_location("ORA-06550: line 10: PLS-00103", ""),
+            Some((10, 1))
+        );
+        assert_eq!(
+            extract_error_location("エラー: 4行目 8列目で構文エラー", ""),
+            Some((4, 8))
+        );
+        let sql = "SELECT *\nFROM users\nWHERE bad_tok = 1;";
+        assert_eq!(
+            extract_error_location(r#"near "bad_tok": syntax error"#, sql),
+            Some((3, 7))
+        );
     }
 }

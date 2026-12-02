@@ -8,6 +8,37 @@
 
 ---
 
+## [0.0.7-alpha] - 2026-12-02
+
+### Added (Phase 1〜2 補完＆実用性強化・Phase 3 OSqlEdit 高度化)
+- **セッション・実行制御の強化 (`ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui`, `ququ-app`)**:
+  - クエリ実行・追加フェッチ・スクリプト実行の途中キャンセル機能（`Esc` キー・ツールバー「⏹ 停止 (Esc)」・SQLite `InterruptHandle`・Oracle バッチ中断）。
+  - 実行ログのエラー行クリックによるエディタ該当行・列ジャンプ（Oracle `line N, column M` / 日本語表記 / SQLite `near "..."` 対応）。
+  - 実行計画（Explain Plan）取得・表示機能（`F9` / ツールバー「実行計画」：Oracle `DBMS_XPLAN`・SQLite `EXPLAIN QUERY PLAN` 階層インデント）。
+  - バインド変数（`:var_name`）自動検出、型・値入力モーダル（前回値記憶）、およびスクリプト内 `!bind` ディレクティブ対応。
+- **オブジェクトブラウザ・DDL・仕様書出力 (`ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui`, `ququ-app`)**:
+  - オブジェクト詳細ペインの全 7 タブ実装（`Column` / `Index` / `Constraint` / `R_Constraint` / `Trigger` / `Privilege` / `DDL`）。
+  - Oracle `DBMS_METADATA.GET_DDL` 権限不足時のデータディクショナリ（`ALL_TAB_COLUMNS` / `ALL_CONSTRAINTS` / `ALL_INDEXES` / `ALL_VIEWS` / `ALL_SEQUENCES` / `ALL_SOURCE`）からの DDL フォールバック再構築。
+  - オブジェクト DDL の「新規タブで編集」ワークフローを追加。
+  - オブジェクト一覧の複数選択（`Ctrl+クリック` / `Shift+クリック` / フィルタ結果全選択）と、Pure Rust 生成 Excel（`.xlsx`）・Markdown（`.md`）・CSV（`.csv`）・HTML（`.html`）でのテーブル仕様書一括出力を実装。
+- **SQL エディタ高度化 (`ququ-core`, `ququ-sql`, `ququ-ui`)**:
+  - 上部カラムルーラー（10 桁目盛り）、空白・タブ・全角スペース可視化、現在行ハイライト、括弧の対応ハイライト、矩形選択（`Alt + Shift + 矢印`・矩形コピー/削除）。
+  - 行コメントトグル（`--` / `Ctrl+/`）、ブロックコメントトグル（`/* ... */`）、インデント一括増減、大文字・小文字変換、選択範囲内置換、タブ複製・左右移動。
+  - コンテキスト認識コード補完（`Ctrl+Space`：予約語・組み込み関数・テーブル・`alias.` カラム補完）＆パラメータヒント（`Ctrl+Shift+Space`）。
+  - トークンベース SQL 整形フォーマッタ（`Ctrl+Shift+F` / ツールバー「SQL整形」）。
+  - `encoding_rs` による UTF-8 / UTF-8 BOM / Shift_JIS (CP932) / EUC-JP 自動判別・変換保存およびステータスバーからの文字コード／改行コード切替。
+- **OSqlGrid 強化・履歴・SQL ライブラリ・ウィンドウ復元 (`ququ-core`, `ququ-sql`, `ququ-ui`, `ququ-app`)**:
+  - 単一テーブル `SELECT` 結果グリッドから直接「編集モードで開く」導線（`WHERE` / `ORDER BY` 引き継ぎ）。
+  - グリッドのキーボードナビゲーション（矢印・`Ctrl+矢印`・`Shift+矢印`・`Tab`・`Enter`・`Home`/`End`）、空行一括削除、選択範囲の一括変換（大文字/小文字・全角↔半角・トリム・連番入力モーダル）。
+  - インメモリ行フィルタ、列ヘッダ右クリック昇順/降順ソート、グリッド内検索（`F3` / `Shift+F3`）。
+  - 列幅自動調整（ダブルクリック／一括／リセット）、列固定（Freeze Panes）、列の表示/非表示、セル内不可視文字表示、`IN (...)` 句コピー、JSON / Markdown / 詳細エクスポート（区切り文字・囲み文字・文字コード・改行コード指定）。
+  - テーブル抽出条件履歴（`filter_history.json`）、SQL 実行履歴（`query_history.sqlite`）、日別ログ自動保存オプション（`AppConfig::auto_save_log`）、SQL ライブラリ（`%APPDATA%\QuQuSQL\sql_lib\`）ツリー表示。
+  - ウィンドウ座標・最大化状態の保存復元とマルチモニタ画面外脱出ガード。
+- **ドキュメント更新 (`README.md`, `Docs/TODO.md`)**:
+  - `README.md` に `cargo install` 詳細手順（タグ指定・上書き更新・アンインストール）を追記し、`Docs/TODO.md` を Phase 3 完了状態へ整理。
+
+---
+
 ## [0.0.6-alpha] - 2026-12-01
 
 ### Added / Fixed (未配線機能の解消・設定ダイアログ・スクリプト一括実行)

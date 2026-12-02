@@ -9,13 +9,16 @@ use anyhow::{Context, Result, anyhow};
 use compact_str::CompactString;
 use oracle_rs::{ColumnInfo, Config, Connection, Row, Value};
 use ququ_core::{
-    CellValue, ColumnDetail, ColumnMeta, ConnectCredentials, ConnectionProfile, EditableTableData,
-    ObjectType, OracleConnectMode, ParameterizedDml, ResultSet, RowKey, SchemaObject, SqlDialect,
+    CellValue, ColumnDetail, ColumnMeta, ConnectCredentials, ConnectionProfile, ConstraintDetail,
+    EditableTableData, IndexDetail, ObjectType, OracleConnectMode, ParameterizedDml,
+    PrivilegeDetail, ResultSet, RowKey, SchemaObject, SqlDialect, TriggerDetail,
     find_tnsnames_path, parse_tnsnames, quote_identifier,
 };
 use ququ_db::DbSession;
 use std::fmt::Write as _;
 use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::runtime::Runtime;
 
@@ -106,6 +109,7 @@ pub struct OracleSession {
     target_label: String,
     uncommitted_ops: usize,
     pending_cursor: Option<PendingCursor>,
+    cancel_flag: Arc<AtomicBool>,
 }
 
 impl OracleSession {
@@ -132,6 +136,7 @@ impl OracleSession {
             target_label: profile.display_target(),
             uncommitted_ops: 0,
             pending_cursor: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -154,9 +159,216 @@ impl OracleSession {
             rs.push_row(cells);
         }
     }
+
+    /// `DBMS_METADATA.GET_DDL` が権限不足等で利用できない場合、データディクショナリから DDL を再構築する。
+    fn reconstruct_ddl_fallback(
+        &mut self,
+        owner: &str,
+        object_type: &ObjectType,
+        name: &str,
+    ) -> Result<String> {
+        match object_type {
+            ObjectType::Table => {
+                let cols = self.list_columns(owner, name)?;
+                let cons = self.list_constraints(owner, name).unwrap_or_default();
+                let idxs = self.list_indexes(owner, name).unwrap_or_default();
+                Ok(build_table_ddl_from_metadata(
+                    owner, name, &cols, &cons, &idxs,
+                ))
+            }
+            ObjectType::View => {
+                let sql = "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = :1 AND VIEW_NAME = :2";
+                let res = self.rt.block_on(self.conn.query(
+                    sql,
+                    &[
+                        Value::String(owner.to_string()),
+                        Value::String(name.to_string()),
+                    ],
+                ))?;
+                let body = res
+                    .rows
+                    .first()
+                    .and_then(|r| r.get(0))
+                    .map(|v| convert_value(v.clone()).display_str().into_owned())
+                    .unwrap_or_default();
+                if body.trim().is_empty() {
+                    Ok(format!(
+                        "-- ビュー定義を取得できませんでした: {owner}.{name}"
+                    ))
+                } else {
+                    Ok(format!(
+                        "-- Reconstructed from ALL_VIEWS (DBMS_METADATA fallback)\nCREATE OR REPLACE VIEW {}.{} AS\n{};",
+                        quote_identifier(owner, SqlDialect::Oracle),
+                        quote_identifier(name, SqlDialect::Oracle),
+                        body.trim()
+                    ))
+                }
+            }
+            ObjectType::Sequence => {
+                let sql = "SELECT MIN_VALUE, MAX_VALUE, INCREMENT_BY, CYCLE_FLAG, ORDER_FLAG, CACHE_SIZE, LAST_NUMBER \
+                           FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = :1 AND SEQUENCE_NAME = :2";
+                let res = self.rt.block_on(self.conn.query(
+                    sql,
+                    &[
+                        Value::String(owner.to_string()),
+                        Value::String(name.to_string()),
+                    ],
+                ))?;
+                if let Some(row) = res.rows.first() {
+                    let min_v = row.get(0).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "1".into());
+                    let max_v = row.get(1).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "9999999999999999999999999999".into());
+                    let inc = row.get(2).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "1".into());
+                    let cycle = if row.get(3).and_then(|v| v.as_str()) == Some("Y") { "CYCLE" } else { "NOCYCLE" };
+                    let order = if row.get(4).and_then(|v| v.as_str()) == Some("Y") { "ORDER" } else { "NOORDER" };
+                    let cache = row.get(5).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "20".into());
+                    let start_with = row.get(6).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "1".into());
+                    Ok(format!(
+                        "-- Reconstructed from ALL_SEQUENCES (DBMS_METADATA fallback)\nCREATE SEQUENCE {}.{}\n  MINVALUE {min_v} MAXVALUE {max_v}\n  INCREMENT BY {inc} START WITH {start_with}\n  CACHE {cache} {order} {cycle};",
+                        quote_identifier(owner, SqlDialect::Oracle),
+                        quote_identifier(name, SqlDialect::Oracle),
+                    ))
+                } else {
+                    Ok(format!("-- シーケンス定義が見つかりません: {owner}.{name}"))
+                }
+            }
+            _ => {
+                let sql = "SELECT TEXT FROM ALL_SOURCE WHERE OWNER = :1 AND TYPE = :2 AND NAME = :3 ORDER BY LINE";
+                let res = self.rt.block_on(self.conn.query(
+                    sql,
+                    &[
+                        Value::String(owner.to_string()),
+                        Value::String(object_type.as_str().to_string()),
+                        Value::String(name.to_string()),
+                    ],
+                ))?;
+                if res.rows.is_empty() {
+                    Ok(format!(
+                        "-- DDL を取得できませんでした（DBMS_METADATA 権限不足）: {owner}.{name}"
+                    ))
+                } else {
+                    let mut out = String::from(
+                        "-- Reconstructed from ALL_SOURCE (DBMS_METADATA fallback)\nCREATE OR REPLACE ",
+                    );
+                    for row in res.rows {
+                        if let Some(line) = row.get(0).and_then(|v| v.as_str()) {
+                            out.push_str(line);
+                        }
+                    }
+                    Ok(out)
+                }
+            }
+        }
+    }
+}
+
+/// データディクショナリから取得したカラム・制約・インデックス情報より `CREATE TABLE` DDL を再構築する。
+pub fn build_table_ddl_from_metadata(
+    owner: &str,
+    table_name: &str,
+    columns: &[ColumnDetail],
+    constraints: &[ConstraintDetail],
+    indexes: &[IndexDetail],
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "-- Reconstructed from ALL_TAB_COLUMNS / ALL_CONSTRAINTS / ALL_INDEXES (DBMS_METADATA fallback)"
+    );
+    let tbl = if owner.trim().is_empty() {
+        quote_identifier(table_name, SqlDialect::Oracle)
+    } else {
+        format!(
+            "{}.{}",
+            quote_identifier(owner, SqlDialect::Oracle),
+            quote_identifier(table_name, SqlDialect::Oracle)
+        )
+    };
+    let _ = writeln!(out, "CREATE TABLE {tbl} (");
+
+    let mut items: Vec<String> = Vec::new();
+    for col in columns {
+        let type_spec = if col.length.is_empty()
+            || matches!(
+                col.data_type.to_ascii_uppercase().as_str(),
+                "DATE" | "CLOB" | "BLOB" | "NCLOB" | "LONG" | "ROWID"
+            )
+            || col.data_type.to_ascii_uppercase().starts_with("TIMESTAMP")
+        {
+            col.data_type.clone()
+        } else {
+            format!("{}({})", col.data_type, col.length)
+        };
+        let nn = if col.nullable { "" } else { " NOT NULL" };
+        items.push(format!(
+            "    {} {type_spec}{nn}",
+            quote_identifier(&col.name, SqlDialect::Oracle)
+        ));
+    }
+
+    for con in constraints {
+        if con.columns.is_empty() {
+            continue;
+        }
+        match con.constraint_type.as_str() {
+            "PRIMARY KEY" => {
+                items.push(format!(
+                    "    CONSTRAINT {} PRIMARY KEY ({})",
+                    quote_identifier(&con.name, SqlDialect::Oracle),
+                    con.columns
+                ));
+            }
+            "UNIQUE" => {
+                items.push(format!(
+                    "    CONSTRAINT {} UNIQUE ({})",
+                    quote_identifier(&con.name, SqlDialect::Oracle),
+                    con.columns
+                ));
+            }
+            "FOREIGN KEY" if !con.detail.is_empty() => {
+                items.push(format!(
+                    "    CONSTRAINT {} FOREIGN KEY ({}) {}",
+                    quote_identifier(&con.name, SqlDialect::Oracle),
+                    con.columns,
+                    con.detail
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    let _ = writeln!(out, "{}", items.join(",\n"));
+    let _ = writeln!(out, ");");
+
+    // 制約由来以外のインデックスを追加出力
+    let cons_names: std::collections::HashSet<String> = constraints
+        .iter()
+        .map(|c| c.name.to_ascii_uppercase())
+        .collect();
+    for idx in indexes {
+        if idx.columns.is_empty() || cons_names.contains(&idx.name.to_ascii_uppercase()) {
+            continue;
+        }
+        let unique_kw = if idx.uniqueness.eq_ignore_ascii_case("UNIQUE") {
+            "UNIQUE "
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "\nCREATE {unique_kw}INDEX {} ON {tbl} ({});",
+            quote_identifier(&idx.name, SqlDialect::Oracle),
+            idx.columns
+        );
+    }
+
+    out
 }
 
 impl DbSession for OracleSession {
+    fn set_cancel_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.cancel_flag = flag;
+    }
+
     fn execute_query(&mut self, sql: &str, fetch_limit: usize) -> Result<ResultSet> {
         self.pending_cursor = None;
         let start = Instant::now();
@@ -178,6 +390,9 @@ impl DbSession for OracleSession {
 
         // 初期フェッチ上限に達するまで 500 行単位で追加フェッチを行う
         while has_more && rs.row_count < limit {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                anyhow::bail!("ユーザー操作によりクエリ実行がキャンセルされました。");
+            }
             let remaining = (limit - rs.row_count).min(500) as u32;
             let next = self
                 .rt
@@ -221,6 +436,9 @@ impl DbSession for OracleSession {
         let target = if limit == 0 { usize::MAX } else { limit };
         let mut has_more = true;
         while has_more && rs.row_count < target {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                anyhow::bail!("ユーザー操作により追加フェッチがキャンセルされました。");
+            }
             let batch = (target - rs.row_count).min(500) as u32;
             let next = self.rt.block_on(self.conn.fetch_more(
                 pending.cursor_id,
@@ -384,23 +602,220 @@ impl DbSession for OracleSession {
         Ok(cols)
     }
 
+    fn list_indexes(&mut self, owner: &str, table_name: &str) -> Result<Vec<IndexDetail>> {
+        let sql = "SELECT i.INDEX_NAME, NVL(i.UNIQUENESS, ''), NVL(i.INDEX_TYPE, ''), \
+                   NVL(i.STATUS, ''), \
+                   (SELECT LISTAGG(ic.COLUMN_NAME, ', ') WITHIN GROUP (ORDER BY ic.COLUMN_POSITION) \
+                      FROM ALL_IND_COLUMNS ic \
+                     WHERE ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME) AS COLS \
+                   FROM ALL_INDEXES i \
+                   WHERE i.TABLE_OWNER = :1 AND i.TABLE_NAME = :2 \
+                   ORDER BY i.INDEX_NAME";
+        let res = self.rt.block_on(self.conn.query(
+            sql,
+            &[
+                Value::String(owner.to_string()),
+                Value::String(table_name.to_string()),
+            ],
+        ))?;
+        let mut list = Vec::with_capacity(res.rows.len());
+        for row in res.rows {
+            list.push(IndexDetail {
+                name: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                uniqueness: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                index_type: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                status: row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                columns: row.get(4).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            });
+        }
+        Ok(list)
+    }
+
+    fn list_constraints(&mut self, owner: &str, table_name: &str) -> Result<Vec<ConstraintDetail>> {
+        let sql = "SELECT c.CONSTRAINT_NAME, c.CONSTRAINT_TYPE, NVL(c.STATUS, ''), \
+                   NVL(c.R_OWNER, ''), NVL(c.R_CONSTRAINT_NAME, ''), \
+                   (SELECT LISTAGG(cc.COLUMN_NAME, ', ') WITHIN GROUP (ORDER BY cc.POSITION) \
+                      FROM ALL_CONS_COLUMNS cc \
+                     WHERE cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME) AS COLS \
+                   FROM ALL_CONSTRAINTS c \
+                   WHERE c.OWNER = :1 AND c.TABLE_NAME = :2 \
+                   ORDER BY c.CONSTRAINT_TYPE, c.CONSTRAINT_NAME";
+        let res = self.rt.block_on(self.conn.query(
+            sql,
+            &[
+                Value::String(owner.to_string()),
+                Value::String(table_name.to_string()),
+            ],
+        ))?;
+        let mut list = Vec::with_capacity(res.rows.len());
+        for row in res.rows {
+            let name = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let raw_ty = row.get(1).and_then(|v| v.as_str()).unwrap_or("");
+            let constraint_type = match raw_ty {
+                "P" => "PRIMARY KEY",
+                "U" => "UNIQUE",
+                "R" => "FOREIGN KEY",
+                "C" => "CHECK",
+                other => other,
+            }
+            .to_string();
+            let status = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let r_owner = row.get(3).and_then(|v| v.as_str()).unwrap_or("");
+            let r_cons = row.get(4).and_then(|v| v.as_str()).unwrap_or("");
+            let columns = row.get(5).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let detail = if !r_cons.is_empty() {
+                if r_owner.is_empty() {
+                    format!("REFERENCES {r_cons}")
+                } else {
+                    format!("REFERENCES {r_owner}.{r_cons}")
+                }
+            } else {
+                String::new()
+            };
+            list.push(ConstraintDetail {
+                name,
+                constraint_type,
+                columns,
+                detail,
+                status,
+            });
+        }
+        Ok(list)
+    }
+
+    fn list_referencing_constraints(
+        &mut self,
+        owner: &str,
+        table_name: &str,
+    ) -> Result<Vec<ConstraintDetail>> {
+        let sql = "SELECT fk.OWNER || '.' || fk.TABLE_NAME || ' (' || fk.CONSTRAINT_NAME || ')' AS REF_SRC, \
+                   fk.STATUS, \
+                   (SELECT LISTAGG(cc.COLUMN_NAME, ', ') WITHIN GROUP (ORDER BY cc.POSITION) \
+                      FROM ALL_CONS_COLUMNS cc \
+                     WHERE cc.OWNER = fk.OWNER AND cc.CONSTRAINT_NAME = fk.CONSTRAINT_NAME) AS FK_COLS, \
+                   pk.CONSTRAINT_NAME \
+                   FROM ALL_CONSTRAINTS pk \
+                   JOIN ALL_CONSTRAINTS fk \
+                     ON fk.R_OWNER = pk.OWNER AND fk.R_CONSTRAINT_NAME = pk.CONSTRAINT_NAME \
+                   WHERE pk.OWNER = :1 AND pk.TABLE_NAME = :2 \
+                     AND pk.CONSTRAINT_TYPE IN ('P', 'U') AND fk.CONSTRAINT_TYPE = 'R' \
+                   ORDER BY fk.OWNER, fk.TABLE_NAME, fk.CONSTRAINT_NAME";
+        let res = self.rt.block_on(self.conn.query(
+            sql,
+            &[
+                Value::String(owner.to_string()),
+                Value::String(table_name.to_string()),
+            ],
+        ))?;
+        let mut list = Vec::with_capacity(res.rows.len());
+        for row in res.rows {
+            list.push(ConstraintDetail {
+                name: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                constraint_type: "FOREIGN KEY".to_string(),
+                status: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                columns: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                detail: format!(
+                    "-> {}",
+                    row.get(3).and_then(|v| v.as_str()).unwrap_or("")
+                ),
+            });
+        }
+        Ok(list)
+    }
+
+    fn list_triggers(&mut self, owner: &str, table_name: &str) -> Result<Vec<TriggerDetail>> {
+        let sql = "SELECT TRIGGER_NAME, NVL(TRIGGER_TYPE, ''), NVL(TRIGGERING_EVENT, ''), NVL(STATUS, '') \
+                   FROM ALL_TRIGGERS \
+                   WHERE TABLE_OWNER = :1 AND TABLE_NAME = :2 \
+                   ORDER BY TRIGGER_NAME";
+        let res = self.rt.block_on(self.conn.query(
+            sql,
+            &[
+                Value::String(owner.to_string()),
+                Value::String(table_name.to_string()),
+            ],
+        ))?;
+        let mut list = Vec::with_capacity(res.rows.len());
+        for row in res.rows {
+            list.push(TriggerDetail {
+                name: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                trigger_type: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                triggering_event: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                status: row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            });
+        }
+        Ok(list)
+    }
+
+    fn list_privileges(&mut self, owner: &str, table_name: &str) -> Result<Vec<PrivilegeDetail>> {
+        let sql = "SELECT GRANTEE, GRANTOR, PRIVILEGE, NVL(GRANTABLE, 'NO') \
+                   FROM ALL_TAB_PRIVS \
+                   WHERE TABLE_SCHEMA = :1 AND TABLE_NAME = :2 \
+                   ORDER BY GRANTEE, PRIVILEGE";
+        let res = self.rt.block_on(self.conn.query(
+            sql,
+            &[
+                Value::String(owner.to_string()),
+                Value::String(table_name.to_string()),
+            ],
+        ))?;
+        let mut list = Vec::with_capacity(res.rows.len());
+        for row in res.rows {
+            list.push(PrivilegeDetail {
+                grantee: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                grantor: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                privilege: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                grantable: row.get(3).and_then(|v| v.as_str()).unwrap_or("NO").to_string(),
+            });
+        }
+        Ok(list)
+    }
+
     fn get_ddl(&mut self, owner: &str, object_type: &ObjectType, name: &str) -> Result<String> {
         let sql = "SELECT DBMS_METADATA.GET_DDL(:1, :2, :3) FROM DUAL";
-        let res = self.rt.block_on(self.conn.query(
+        if let Ok(res) = self.rt.block_on(self.conn.query(
             sql,
             &[
                 Value::String(object_type.as_str().to_string()),
                 Value::String(name.to_string()),
                 Value::String(owner.to_string()),
             ],
-        ))?;
-        let ddl = res
-            .rows
-            .first()
-            .and_then(|r| r.get(0))
-            .map(|v| convert_value(v.clone()).display_str().into_owned())
-            .unwrap_or_else(|| format!("-- DDL が取得できませんでした: {owner}.{name}"));
-        Ok(ddl)
+        )) && let Some(val) = res.rows.first().and_then(|r| r.get(0))
+        {
+            let ddl = convert_value(val.clone()).display_str().into_owned();
+            if !ddl.trim().is_empty() {
+                return Ok(ddl);
+            }
+        }
+
+        // DBMS_METADATA.GET_DDL が権限不足等で失敗した場合はデータディクショナリから再構築する
+        self.reconstruct_ddl_fallback(owner, object_type, name)
+    }
+
+    fn explain_plan(&mut self, sql: &str) -> Result<String> {
+        let trimmed = sql.trim().trim_end_matches(';');
+        let explain_sql = format!("EXPLAIN PLAN FOR {trimmed}");
+        self.rt
+            .block_on(self.conn.execute(&explain_sql, &[]))
+            .context("EXPLAIN PLAN の実行に失敗しました")?;
+
+        let display_sql = "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())";
+        let res = self
+            .rt
+            .block_on(self.conn.query(display_sql, &[]))
+            .context("DBMS_XPLAN.DISPLAY() の取得に失敗しました")?;
+        let mut out = String::new();
+        for row in res.rows {
+            if let Some(line) = row.get(0).and_then(|v| v.as_str()) {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        if out.trim().is_empty() {
+            Ok("-- 実行計画が取得できませんでした。".to_string())
+        } else {
+            Ok(out)
+        }
     }
 
     fn load_table_for_edit(
@@ -476,6 +891,9 @@ impl DbSession for OracleSession {
         };
 
         while has_more && rs.row_count < limit {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                anyhow::bail!("ユーザー操作によりテーブル読込がキャンセルされました。");
+            }
             let remaining = (limit - rs.row_count).min(500) as u32;
             let next = self
                 .rt
@@ -750,6 +1168,67 @@ SID_ALIAS = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=10.0.0.2)(PORT=1522))(CONN
             cell_to_oracle_value(&CellValue::DateTime("2026-11-27 10:20:30".into())),
             Value::Date(d) if d == OracleDate::new(2026, 11, 27, 10, 20, 30)
         ));
+    }
+
+    #[test]
+    fn builds_fallback_table_ddl_from_dictionary_metadata() {
+        let cols = vec![
+            ColumnDetail {
+                name: "EMPNO".into(),
+                data_type: "NUMBER".into(),
+                length: "4".into(),
+                nullable: false,
+                is_pk: true,
+                comments: String::new(),
+            },
+            ColumnDetail {
+                name: "ENAME".into(),
+                data_type: "VARCHAR2".into(),
+                length: "50".into(),
+                nullable: true,
+                is_pk: false,
+                comments: String::new(),
+            },
+            ColumnDetail {
+                name: "HIREDATE".into(),
+                data_type: "DATE".into(),
+                length: "7".into(),
+                nullable: true,
+                is_pk: false,
+                comments: String::new(),
+            },
+        ];
+        let cons = vec![ConstraintDetail {
+            name: "PK_EMP".into(),
+            constraint_type: "PRIMARY KEY".into(),
+            columns: "EMPNO".into(),
+            detail: String::new(),
+            status: "ENABLED".into(),
+        }];
+        let idxs = vec![
+            IndexDetail {
+                name: "PK_EMP".into(),
+                uniqueness: "UNIQUE".into(),
+                index_type: "NORMAL".into(),
+                columns: "EMPNO".into(),
+                status: "VALID".into(),
+            },
+            IndexDetail {
+                name: "IDX_EMP_NAME".into(),
+                uniqueness: "NONUNIQUE".into(),
+                index_type: "NORMAL".into(),
+                columns: "ENAME".into(),
+                status: "VALID".into(),
+            },
+        ];
+
+        let ddl = build_table_ddl_from_metadata("SCOTT", "EMP", &cols, &cons, &idxs);
+        assert!(ddl.contains("CREATE TABLE SCOTT.EMP ("));
+        assert!(ddl.contains("EMPNO NUMBER(4) NOT NULL"));
+        assert!(ddl.contains("ENAME VARCHAR2(50)"));
+        assert!(ddl.contains("HIREDATE DATE"));
+        assert!(ddl.contains("CONSTRAINT PK_EMP PRIMARY KEY (EMPNO)"));
+        assert!(ddl.contains("CREATE INDEX IDX_EMP_NAME ON SCOTT.EMP (ENAME);"));
     }
 
     #[test]

@@ -3,11 +3,13 @@
 use crate::session::{DbSession, DbSessionFactory};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use ququ_core::{
-    ColumnDetail, ConnectCredentials, ConnectionProfile, ObjectType, QueryOutcome, ResultSet,
-    SchemaObject,
+    ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail, IndexDetail,
+    ObjectDetailTab, ObjectType, PrivilegeDetail, QueryOutcome, ResultSet, SchemaObject,
+    SpecExportFormat, TableSpec, TriggerDetail,
 };
 use ququ_sql::{StatementKind, analyze_statement};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -73,7 +75,7 @@ pub enum DbCommand {
         /// テーブルまたはビュー名
         table_name: String,
     },
-    /// 指定オブジェクトの DDL 文を取得する
+    /// 指定オブジェクトの DDL 文を取得する（エディタ貼り付け用）
     LoadDdl {
         /// スキーマ名
         owner: String,
@@ -81,6 +83,17 @@ pub enum DbCommand {
         object_type: ObjectType,
         /// オブジェクト名
         name: String,
+    },
+    /// オブジェクト詳細ペインの指定タブ（Index / Constraint / R_Constraint / Trigger / Privilege / DDL）を取得する
+    LoadObjectDetail {
+        /// スキーマ名
+        owner: String,
+        /// オブジェクト種別
+        object_type: ObjectType,
+        /// オブジェクト名
+        name: String,
+        /// 取得対象のタブ種別
+        tab: ObjectDetailTab,
     },
     /// OSqlGrid 直接編集向けにテーブルデータと ROWID を読み込む
     LoadTableForEdit {
@@ -101,6 +114,25 @@ pub enum DbCommand {
         dmls: Vec<ququ_core::ParameterizedDml>,
         /// 書き込み許可フラグ（読み取り専用セッション時は `false`）
         allow_write: bool,
+    },
+    /// 指定 SQL の実行計画（Explain Plan）を取得する
+    ExplainPlan {
+        /// 解析対象の SQL 文
+        sql: String,
+    },
+    /// テーブル仕様書出力向けに複数テーブルの定義情報を一括取得する
+    LoadTableSpecs {
+        /// `(owner, table_name, comments)` 一覧
+        targets: Vec<(String, String, String)>,
+        /// 出力フォーマット種別
+        format: SpecExportFormat,
+    },
+    /// コード補完（`alias.` カラム候補）向けに指定テーブルのカラム一覧を取得する
+    LoadCompletionColumns {
+        /// スキーマ名
+        owner: String,
+        /// テーブル名
+        table_name: String,
     },
     /// ワーカースレッドを終了する
     Shutdown,
@@ -175,9 +207,56 @@ pub enum DbEvent {
         /// 取得したカラム詳細一覧
         columns: Vec<ColumnDetail>,
     },
-    /// DDL 取得完了
+    /// DDL 取得完了（エディタ貼り付け用）
     DdlLoaded {
         /// 対象オブジェクト名
+        name: String,
+        /// 取得した DDL 文字列
+        ddl: String,
+    },
+    /// インデックス詳細取得完了
+    IndexesLoaded {
+        /// スキーマ名
+        owner: String,
+        /// テーブル名
+        table_name: String,
+        /// インデックス一覧
+        indexes: Vec<IndexDetail>,
+    },
+    /// 制約詳細取得完了（通常制約 / 被参照制約共通）
+    ConstraintsLoaded {
+        /// スキーマ名
+        owner: String,
+        /// テーブル名
+        table_name: String,
+        /// 被参照制約（`R_Constraint`）かどうか
+        is_referencing: bool,
+        /// 制約一覧
+        constraints: Vec<ConstraintDetail>,
+    },
+    /// トリガ詳細取得完了
+    TriggersLoaded {
+        /// スキーマ名
+        owner: String,
+        /// テーブル名
+        table_name: String,
+        /// トリガ一覧
+        triggers: Vec<TriggerDetail>,
+    },
+    /// 権限詳細取得完了
+    PrivilegesLoaded {
+        /// スキーマ名
+        owner: String,
+        /// オブジェクト名
+        table_name: String,
+        /// 権限一覧
+        privileges: Vec<PrivilegeDetail>,
+    },
+    /// オブジェクト詳細ペイン向け DDL 取得完了
+    DetailDdlLoaded {
+        /// スキーマ名
+        owner: String,
+        /// オブジェクト名
         name: String,
         /// 取得した DDL 文字列
         ddl: String,
@@ -198,6 +277,27 @@ pub enum DbEvent {
         /// 未コミット操作件数
         uncommitted_count: usize,
     },
+    /// 実行計画（Explain Plan）取得完了
+    ExplainPlanLoaded {
+        /// 対象 SQL 文
+        sql: String,
+        /// 整形済み実行計画テキスト
+        plan: String,
+    },
+    /// テーブル仕様書向け定義情報の一括取得完了
+    TableSpecsLoaded {
+        /// 取得したテーブル仕様書一覧
+        specs: Vec<TableSpec>,
+        /// 出力フォーマット種別
+        format: SpecExportFormat,
+    },
+    /// コード補完向けカラム一覧取得完了
+    CompletionColumnsLoaded {
+        /// テーブル名
+        table_name: String,
+        /// カラム一覧
+        columns: Vec<ColumnDetail>,
+    },
     /// DB 操作中のエラー通知
     Error {
         /// エラー発生元の処理コンテキスト
@@ -211,6 +311,8 @@ pub enum DbEvent {
 pub struct DbWorker {
     cmd_tx: Sender<DbCommand>,
     event_rx: Receiver<DbEvent>,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -222,17 +324,31 @@ impl DbWorker {
     ) -> Self {
         let (cmd_tx, cmd_rx) = unbounded::<DbCommand>();
         let (event_tx, event_rx) = unbounded::<DbEvent>();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> =
+            Arc::new(Mutex::new(None));
 
+        let flag_for_thread = cancel_flag.clone();
+        let hook_for_thread = cancel_hook.clone();
         let handle = thread::Builder::new()
             .name("ququ-db-worker".to_string())
             .spawn(move || {
-                worker_loop(factory, cmd_rx, event_tx, repaint_callback);
+                worker_loop(
+                    factory,
+                    cmd_rx,
+                    event_tx,
+                    repaint_callback,
+                    flag_for_thread,
+                    hook_for_thread,
+                );
             })
             .expect("ququ-db-worker スレッドの起動に失敗しました");
 
         Self {
             cmd_tx,
             event_rx,
+            cancel_flag,
+            cancel_hook,
             handle: Some(handle),
         }
     }
@@ -240,6 +356,16 @@ impl DbWorker {
     /// コマンドを非同期キューへ送信する。
     pub fn send(&self, cmd: DbCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// 現在実行中のクエリ／フェッチ／スクリプト実行へ途中キャンセル要求を送る。
+    pub fn cancel(&self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+        if let Ok(guard) = self.cancel_hook.lock()
+            && let Some(hook) = guard.as_ref()
+        {
+            hook();
+        }
     }
 
     /// 完了したイベントをノンブロッキングで 1 件取り出す。
@@ -269,6 +395,8 @@ fn worker_loop(
     cmd_rx: Receiver<DbCommand>,
     event_tx: Sender<DbEvent>,
     repaint: Arc<dyn Fn() + Send + Sync>,
+    cancel_flag: Arc<AtomicBool>,
+    cancel_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 ) {
     let mut session: Option<Box<dyn DbSession>> = None;
 
@@ -280,9 +408,16 @@ fn worker_loop(
                 credentials,
                 tns_admin_override,
             } => {
+                if let Ok(mut guard) = cancel_hook.lock() {
+                    *guard = None;
+                }
                 session = None;
                 match factory.connect(&profile, &credentials, tns_admin_override.as_deref()) {
-                    Ok(s) => {
+                    Ok(mut s) => {
+                        s.set_cancel_flag(cancel_flag.clone());
+                        if let Ok(mut guard) = cancel_hook.lock() {
+                            *guard = s.cancel_handle();
+                        }
                         let db_info = s.db_info();
                         session = Some(s);
                         send_event(
@@ -307,6 +442,9 @@ fn worker_loop(
                 }
             }
             DbCommand::Disconnect => {
+                if let Ok(mut guard) = cancel_hook.lock() {
+                    *guard = None;
+                }
                 session = None;
                 send_event(&event_tx, repaint.as_ref(), DbEvent::Disconnected);
             }
@@ -315,6 +453,7 @@ fn worker_loop(
                 fetch_limit,
                 allow_write,
             } => {
+                cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
                     send_event(
                         &event_tx,
@@ -342,6 +481,7 @@ fn worker_loop(
                 allow_write,
                 stop_on_error,
             } => {
+                cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
                     send_event(
                         &event_tx,
@@ -360,6 +500,19 @@ fn worker_loop(
                 let mut has_ddl = false;
 
                 for sql in statements {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::Error {
+                                context: "スクリプト実行".to_string(),
+                                message: "ユーザー操作によりスクリプト実行がキャンセルされました。"
+                                    .to_string(),
+                            },
+                        );
+                        failed_count += 1;
+                        break;
+                    }
                     match run_single_sql(
                         sess.as_mut(),
                         sql,
@@ -376,7 +529,7 @@ fn worker_loop(
                         }
                         Err(()) => {
                             failed_count += 1;
-                            if stop_on_error {
+                            if stop_on_error || cancel_flag.load(Ordering::SeqCst) {
                                 break;
                             }
                         }
@@ -397,6 +550,7 @@ fn worker_loop(
                 );
             }
             DbCommand::FetchMore { sql, offset, limit } => {
+                cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
                     continue;
                 };
@@ -536,6 +690,151 @@ fn worker_loop(
                     ),
                 }
             }
+            DbCommand::LoadObjectDetail {
+                owner,
+                object_type,
+                name,
+                tab,
+            } => {
+                let Some(sess) = session.as_mut() else {
+                    continue;
+                };
+                match tab {
+                    ObjectDetailTab::Column => match sess.list_columns(&owner, &name) {
+                        Ok(columns) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::ColumnsLoaded {
+                                owner,
+                                table_name: name,
+                                columns,
+                            },
+                        ),
+                        Err(e) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::Error {
+                                context: "カラム情報取得".to_string(),
+                                message: format!("{e:#}"),
+                            },
+                        ),
+                    },
+                    ObjectDetailTab::Index => match sess.list_indexes(&owner, &name) {
+                        Ok(indexes) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::IndexesLoaded {
+                                owner,
+                                table_name: name,
+                                indexes,
+                            },
+                        ),
+                        Err(e) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::Error {
+                                context: "インデックス情報取得".to_string(),
+                                message: format!("{e:#}"),
+                            },
+                        ),
+                    },
+                    ObjectDetailTab::Constraint => match sess.list_constraints(&owner, &name) {
+                        Ok(constraints) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::ConstraintsLoaded {
+                                owner,
+                                table_name: name,
+                                is_referencing: false,
+                                constraints,
+                            },
+                        ),
+                        Err(e) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::Error {
+                                context: "制約情報取得".to_string(),
+                                message: format!("{e:#}"),
+                            },
+                        ),
+                    },
+                    ObjectDetailTab::RConstraint => {
+                        match sess.list_referencing_constraints(&owner, &name) {
+                            Ok(constraints) => send_event(
+                                &event_tx,
+                                repaint.as_ref(),
+                                DbEvent::ConstraintsLoaded {
+                                    owner,
+                                    table_name: name,
+                                    is_referencing: true,
+                                    constraints,
+                                },
+                            ),
+                            Err(e) => send_event(
+                                &event_tx,
+                                repaint.as_ref(),
+                                DbEvent::Error {
+                                    context: "被参照制約情報取得".to_string(),
+                                    message: format!("{e:#}"),
+                                },
+                            ),
+                        }
+                    }
+                    ObjectDetailTab::Trigger => match sess.list_triggers(&owner, &name) {
+                        Ok(triggers) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::TriggersLoaded {
+                                owner,
+                                table_name: name,
+                                triggers,
+                            },
+                        ),
+                        Err(e) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::Error {
+                                context: "トリガ情報取得".to_string(),
+                                message: format!("{e:#}"),
+                            },
+                        ),
+                    },
+                    ObjectDetailTab::Privilege => match sess.list_privileges(&owner, &name) {
+                        Ok(privileges) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::PrivilegesLoaded {
+                                owner,
+                                table_name: name,
+                                privileges,
+                            },
+                        ),
+                        Err(e) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::Error {
+                                context: "権限情報取得".to_string(),
+                                message: format!("{e:#}"),
+                            },
+                        ),
+                    },
+                    ObjectDetailTab::Ddl => match sess.get_ddl(&owner, &object_type, &name) {
+                        Ok(ddl) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::DetailDdlLoaded { owner, name, ddl },
+                        ),
+                        Err(e) => send_event(
+                            &event_tx,
+                            repaint.as_ref(),
+                            DbEvent::Error {
+                                context: "DDL取得".to_string(),
+                                message: format!("{e:#}"),
+                            },
+                        ),
+                    },
+                }
+            }
             DbCommand::LoadTableForEdit {
                 owner,
                 table_name,
@@ -543,6 +842,7 @@ fn worker_loop(
                 order_by,
                 fetch_limit,
             } => {
+                cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
                     continue;
                 };
@@ -604,6 +904,78 @@ fn worker_loop(
                             message: format!("{e:#}"),
                         },
                     ),
+                }
+            }
+            DbCommand::ExplainPlan { sql } => {
+                cancel_flag.store(false, Ordering::SeqCst);
+                let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "実行計画".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
+                    continue;
+                };
+                match sess.explain_plan(&sql) {
+                    Ok(plan) => send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::ExplainPlanLoaded { sql, plan },
+                    ),
+                    Err(e) => send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "実行計画取得".to_string(),
+                            message: format!("{e:#}"),
+                        },
+                    ),
+                }
+            }
+            DbCommand::LoadTableSpecs { targets, format } => {
+                cancel_flag.store(false, Ordering::SeqCst);
+                let Some(sess) = session.as_mut() else {
+                    continue;
+                };
+                let mut specs = Vec::with_capacity(targets.len());
+                for (owner, name, comments) in targets {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let columns = sess.list_columns(&owner, &name).unwrap_or_default();
+                    let indexes = sess.list_indexes(&owner, &name).unwrap_or_default();
+                    let constraints = sess.list_constraints(&owner, &name).unwrap_or_default();
+                    specs.push(TableSpec {
+                        owner,
+                        name,
+                        comments,
+                        columns,
+                        indexes,
+                        constraints,
+                    });
+                }
+                send_event(
+                    &event_tx,
+                    repaint.as_ref(),
+                    DbEvent::TableSpecsLoaded { specs, format },
+                );
+            }
+            DbCommand::LoadCompletionColumns { owner, table_name } => {
+                let Some(sess) = session.as_mut() else {
+                    continue;
+                };
+                if let Ok(columns) = sess.list_columns(&owner, &table_name) {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::CompletionColumnsLoaded {
+                            table_name,
+                            columns,
+                        },
+                    );
                 }
             }
         }

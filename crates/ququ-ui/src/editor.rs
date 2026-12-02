@@ -1,27 +1,210 @@
-//! 行番号ガター・シンタックスハイライト・検索置換パネルを備えた SQL エディタウィジェット。
+//! 行番号ガター・カラムルーラー・シンタックスハイライト・括弧/現在行ハイライト・
+//! 矩形選択・コード補完・検索置換パネルを備えた SQL エディタウィジェット。
 
-use crate::state::{FindReplaceState, SqlTab};
+use crate::state::{
+    AppAction, CompletionItem, CompletionState, EditorOptions, FindReplaceState, RectSelection,
+    SqlTab,
+};
 use crate::theme::AppTheme;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
-use egui::{Align, Color32, FontFamily, FontId, RichText, TextFormat, Ui};
-use ququ_sql::{TokenKind, tokenize};
+use egui::{Align, Color32, FontFamily, FontId, Key, Modifiers, RichText, TextFormat, Ui};
+use ququ_core::SchemaObject;
+use ququ_sql::{
+    CompletionContext, TokenKind, analyze_completion_context, format_sql, parameter_hint_at_cursor,
+    sql_builtin_functions, sql_keywords, tokenize,
+};
 use regex::{Regex, RegexBuilder};
 
-/// 左上ペインの SQL エディタ本体および検索・置換バーを描画する。
+/// 左上ペインの SQL エディタ本体・検索置換バー・矩形選択バー・補完ポップアップを描画する。
+#[allow(clippy::too_many_arguments)]
 pub fn render_editor_pane(
     ui: &mut Ui,
     tab: &mut SqlTab,
     find_replace: &mut FindReplaceState,
+    editor_opts: &mut EditorOptions,
+    completion: &mut CompletionState,
+    objects: &[SchemaObject],
+    selected_owner: &str,
+    pending_jump: &mut Option<(usize, usize)>,
     theme: &AppTheme,
     font_size: f32,
+    actions: &mut Vec<AppAction>,
 ) {
-    // 検索・置換パネル（必須機能）
+    // 検索・置換パネル（選択範囲内置換対応）
     if find_replace.open {
         render_find_replace_bar(ui, tab, find_replace);
         ui.separator();
     }
 
+    // 矩形選択アクティブ時の操作バー
+    if let Some(rect) = editor_opts.rect_selection {
+        let mut clear_rect = false;
+        let mut copy_rect = false;
+        let mut delete_rect = false;
+        let (l0, l1, c0, c1) = rect.bounds();
+        egui::Frame::NONE
+            .fill(if theme.dark_mode {
+                Color32::from_rgb(45, 55, 72)
+            } else {
+                Color32::from_rgb(225, 238, 255)
+            })
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "矩形選択: {l0}〜{l1}行 / {c0}〜{c1}桁 (Alt+Shift+矢印で拡張)"
+                        ))
+                        .small()
+                        .strong(),
+                    );
+                    if ui.small_button("矩形コピー").clicked() {
+                        copy_rect = true;
+                    }
+                    if ui.small_button("矩形削除").clicked() {
+                        delete_rect = true;
+                    }
+                    if ui.small_button("解除 (Esc)").clicked() {
+                        clear_rect = true;
+                    }
+                });
+            });
+        if copy_rect {
+            let extracted = extract_rect_text(&tab.text, rect);
+            ui.ctx().copy_text(extracted);
+        }
+        if delete_rect {
+            delete_rect_text(tab, rect);
+            clear_rect = true;
+        }
+        if clear_rect {
+            editor_opts.rect_selection = None;
+        }
+        ui.separator();
+    }
+
+    // パラメータヒント表示バー（Ctrl+Shift+Space）
+    if let Some(hint) = completion.param_hint.clone() {
+        egui::Frame::NONE
+            .fill(if theme.dark_mode {
+                Color32::from_rgb(40, 48, 60)
+            } else {
+                Color32::from_rgb(245, 248, 255)
+            })
+            .inner_margin(egui::Margin::symmetric(8, 2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("💡 {hint}")).small().monospace());
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("×").clicked() {
+                            completion.param_hint = None;
+                        }
+                    });
+                });
+            });
+    }
+
     let editor_id = ui.make_persistent_id(format!("sql_editor_{}", tab.id));
+
+    // エディタ専用ショートカット（補完 Ctrl+Space / ヒント Ctrl+Shift+Space / 矩形選択 Alt+Shift+矢印 / コメントトグル）
+    let (
+        trigger_comp,
+        trigger_hint,
+        rect_dir,
+        esc_pressed,
+        comp_up,
+        comp_down,
+        comp_accept,
+    ) = ui.input_mut(|i| {
+        let comp = i.consume_key(Modifiers::CTRL, Key::Space);
+        let hint = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Space);
+        let rdir = if i.modifiers.alt && i.modifiers.shift {
+            if i.key_pressed(Key::ArrowUp) {
+                Some((-1isize, 0isize))
+            } else if i.key_pressed(Key::ArrowDown) {
+                Some((1, 0))
+            } else if i.key_pressed(Key::ArrowLeft) {
+                Some((0, -1))
+            } else if i.key_pressed(Key::ArrowRight) {
+                Some((0, 1))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let esc = i.key_pressed(Key::Escape);
+        let cu = completion.open && i.consume_key(Modifiers::NONE, Key::ArrowUp);
+        let cd = completion.open && i.consume_key(Modifiers::NONE, Key::ArrowDown);
+        let ca = completion.open
+            && (i.consume_key(Modifiers::NONE, Key::Tab)
+                || i.consume_key(Modifiers::NONE, Key::Enter));
+        (comp, hint, rdir, esc, cu, cd, ca)
+    });
+
+    if esc_pressed {
+        completion.open = false;
+        completion.param_hint = None;
+        editor_opts.rect_selection = None;
+    }
+
+    if let Some((dl, dc)) = rect_dir {
+        let line_count = tab.text.split('\n').count().max(1);
+        let rect = editor_opts.rect_selection.get_or_insert(RectSelection {
+            anchor_line: tab.cursor_line.max(1),
+            anchor_col: tab.cursor_col.max(1),
+            focus_line: tab.cursor_line.max(1),
+            focus_col: tab.cursor_col.max(1),
+        });
+        rect.focus_line = (rect.focus_line as isize + dl).clamp(1, line_count as isize) as usize;
+        rect.focus_col = (rect.focus_col as isize + dc).max(1) as usize;
+    }
+
+    if trigger_hint {
+        if let Some(hint) = parameter_hint_at_cursor(&tab.text, tab.cursor_byte_offset) {
+            completion.param_hint = Some(format!("{} — {}", hint.signature, hint.description));
+        } else {
+            completion.param_hint = Some("カーソル位置に関数呼び出しが見つかりません。".to_string());
+        }
+    }
+
+    if trigger_comp {
+        refresh_completion_items(tab, completion, objects, selected_owner, actions);
+        completion.open = !completion.items.is_empty();
+        completion.selected_idx = 0;
+    }
+
+    if completion.open && !completion.items.is_empty() {
+        if comp_up {
+            completion.selected_idx = if completion.selected_idx == 0 {
+                completion.items.len() - 1
+            } else {
+                completion.selected_idx - 1
+            };
+        }
+        if comp_down {
+            completion.selected_idx = (completion.selected_idx + 1) % completion.items.len();
+        }
+        if comp_accept {
+            apply_selected_completion(tab, completion);
+        }
+    }
+
+    // エラーログクリック等からの行・列ジャンプ要求をカーソルへ反映する
+    if let Some((line, col)) = pending_jump.take() {
+        let byte_off = line_col_to_byte_offset(&tab.text, line, col);
+        let c_idx = byte_to_char_idx(&tab.text, byte_off);
+        tab.cursor_byte_offset = byte_off;
+        tab.cursor_line = line.max(1);
+        tab.cursor_col = col.max(1);
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id) {
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(c_idx))));
+            state.store(ui.ctx(), editor_id);
+        }
+        ui.memory_mut(|m| m.request_focus(editor_id));
+    }
 
     // 検索ジャンプ等で予約された選択範囲をカーソル状態へ反映する
     if let Some((start_b, end_b)) = find_replace.pending_select_range.take() {
@@ -40,27 +223,52 @@ pub fn render_editor_pane(
     let line_count = tab.text.split('\n').count().max(1);
     let gutter_digits = line_count.to_string().len().max(3);
     let gutter_width = (gutter_digits as f32) * (font_size * 0.65) + 14.0;
+    let cursor_byte = tab.cursor_byte_offset;
+    let show_invis = editor_opts.show_invisibles;
+    let rect_sel = editor_opts.rect_selection;
 
     egui::Frame::NONE
         .fill(theme.editor_bg)
         .show(ui, |ui| {
+            // 上部カラムルーラー（10 桁目盛り）
+            if editor_opts.show_ruler {
+                egui::Frame::NONE
+                    .fill(theme.editor_gutter_bg)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(gutter_width + 4.0);
+                            let ruler = build_column_ruler(140);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(ruler)
+                                        .font(font_id.clone())
+                                        .color(theme.editor_gutter_fg),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                    });
+            }
+
             egui::ScrollArea::both()
                 .id_salt(format!("editor_scroll_{}", tab.id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        // 左ガター：行番号（エディタのスクロールと同期して表示する）
-                        let mut line_nums = String::with_capacity(line_count * 5);
+                        // 左ガター：行番号（現在行はマーカー強調）
+                        let mut line_nums = String::with_capacity(line_count * 6);
                         for idx in 1..=line_count {
                             if idx > 1 {
                                 line_nums.push('\n');
                             }
-                            line_nums.push_str(&format!("{idx:>gutter_digits$}"));
+                            let mark = if idx == tab.cursor_line { ">" } else { " " };
+                            line_nums.push_str(&format!("{mark}{idx:>gutter_digits$}"));
                         }
 
                         egui::Frame::NONE
                             .fill(theme.editor_gutter_bg)
-                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .inner_margin(egui::Margin::symmetric(4, 4))
                             .show(ui, |ui| {
                                 ui.set_min_width(gutter_width);
                                 ui.add(
@@ -73,11 +281,18 @@ pub fn render_editor_pane(
                                 );
                             });
 
-                        // SQL シンタックスハイライト用の Layouter
+                        // SQL シンタックスハイライト＋現在行・対応括弧・不可視文字・矩形選択ハイライト用 Layouter
                         let theme_clone = theme.clone();
                         let font_clone = font_id.clone();
                         let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
-                            let mut job = build_highlight_job(text, &theme_clone, font_clone.clone());
+                            let mut job = build_highlight_job(
+                                text,
+                                &theme_clone,
+                                font_clone.clone(),
+                                cursor_byte,
+                                show_invis,
+                                rect_sel,
+                            );
                             job.wrap.max_width = wrap_width;
                             ui.fonts(|f| f.layout_job(job))
                         };
@@ -95,6 +310,22 @@ pub fn render_editor_pane(
 
                         if output.response.changed() {
                             tab.dirty = true;
+                            // 補完が開いている場合は入力に追従して絞り込む
+                            if completion.open {
+                                refresh_completion_items(
+                                    tab,
+                                    completion,
+                                    objects,
+                                    selected_owner,
+                                    actions,
+                                );
+                                if completion.items.is_empty() {
+                                    completion.open = false;
+                                } else {
+                                    completion.selected_idx =
+                                        completion.selected_idx.min(completion.items.len() - 1);
+                                }
+                            }
                         }
 
                         // 現在のカーソル位置・選択範囲をバイトオフセットへ変換して保持する
@@ -118,6 +349,53 @@ pub fn render_editor_pane(
                     });
                 });
         });
+
+    // コード補完ポップアップパネル（アクティブ時のみ表示）
+    if completion.open && !completion.items.is_empty() {
+        let mut picked: Option<usize> = None;
+        egui::Frame::NONE
+            .fill(if theme.dark_mode {
+                Color32::from_rgb(35, 39, 46)
+            } else {
+                Color32::from_rgb(248, 250, 253)
+            })
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(56, 132, 244)))
+            .inner_margin(egui::Margin::symmetric(6, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("コード補完 (↑↓選択 / Tab・Enter確定 / Esc閉じる)")
+                            .small()
+                            .strong(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("×").clicked() {
+                            completion.open = false;
+                        }
+                    });
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("completion_popup_scroll")
+                    .max_height(140.0)
+                    .show(ui, |ui| {
+                        for (idx, item) in completion.items.iter().enumerate() {
+                            let selected = idx == completion.selected_idx;
+                            let text = if item.detail.is_empty() {
+                                item.label.clone()
+                            } else {
+                                format!("{}   — {}", item.label, item.detail)
+                            };
+                            if ui.selectable_label(selected, RichText::new(text).monospace().small()).clicked() {
+                                picked = Some(idx);
+                            }
+                        }
+                    });
+            });
+        if let Some(idx) = picked {
+            completion.selected_idx = idx;
+            apply_selected_completion(tab, completion);
+        }
+    }
 }
 
 /// 検索・置換パネルを描画する。
@@ -189,18 +467,115 @@ fn render_find_replace_bar(ui: &mut Ui, tab: &mut SqlTab, state: &mut FindReplac
                     if ui.button("すべて置換").clicked() {
                         replace_all_matches(tab, state, &matches);
                     }
+                    ui.checkbox(&mut state.selection_only, "選択範囲内のみ");
                 });
             }
         });
 }
 
+/// 10 桁ごとのカラムルーラー文字列を生成する（例: `....+....1....+....2`）。
+pub fn build_column_ruler(width_cols: usize) -> String {
+    let mut out = String::with_capacity(width_cols);
+    for col in 1..=width_cols {
+        if col % 10 == 0 {
+            let d = (col / 10) % 10;
+            out.push((b'0' + d as u8) as char);
+        } else if col % 5 == 0 {
+            out.push('+');
+        } else {
+            out.push('.');
+        }
+    }
+    out
+}
+
+/// カーソル位置直前・直後の `(` / `)` に対応する括弧ペアのバイト位置 `(open, close)` を返す。
+fn find_matching_paren_pair(text: &str, cursor_byte: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let probe = if cursor_byte < bytes.len() && matches!(bytes[cursor_byte], b'(' | b')') {
+        cursor_byte
+    } else if cursor_byte > 0 && matches!(bytes[cursor_byte - 1], b'(' | b')') {
+        cursor_byte - 1
+    } else {
+        return None;
+    };
+
+    if bytes[probe] == b'(' {
+        let mut depth = 0usize;
+        for (i, &b) in bytes.iter().enumerate().skip(probe) {
+            if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((probe, i));
+                }
+            }
+        }
+    } else {
+        let mut depth = 0usize;
+        for i in (0..=probe).rev() {
+            if bytes[i] == b')' {
+                depth += 1;
+            } else if bytes[i] == b'(' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((i, probe));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// `ququ_sql::tokenize` の結果をもとに色付き `LayoutJob` を生成する。
-fn build_highlight_job(text: &str, theme: &AppTheme, font_id: FontId) -> LayoutJob {
+///
+/// 現在行ハイライト、対応括弧ハイライト、空白/タブ/全角スペース可視化、および矩形選択範囲ハイライトを統合描画する。
+fn build_highlight_job(
+    text: &str,
+    theme: &AppTheme,
+    font_id: FontId,
+    cursor_byte: usize,
+    show_invisibles: bool,
+    rect_sel: Option<RectSelection>,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let tokens = tokenize(text);
+
+    // 現在行のバイト範囲を特定
+    let safe_cur = cursor_byte.min(text.len());
+    let cur_line_start = text[..safe_cur].rfind('\n').map_or(0, |i| i + 1);
+    let cur_line_end = text[safe_cur..]
+        .find('\n')
+        .map_or(text.len(), |rel| safe_cur + rel);
+
+    let paren_pair = find_matching_paren_pair(text, safe_cur);
+    let cur_line_bg = if theme.dark_mode {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+    } else {
+        Color32::from_rgba_unmultiplied(45, 125, 225, 18)
+    };
+    let paren_bg = if theme.dark_mode {
+        Color32::from_rgba_unmultiplied(255, 200, 60, 75)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 210, 60, 120)
+    };
+    let invis_bg = if theme.dark_mode {
+        Color32::from_rgba_unmultiplied(120, 180, 255, 38)
+    } else {
+        Color32::from_rgba_unmultiplied(100, 160, 240, 45)
+    };
+    let rect_bg = if theme.dark_mode {
+        Color32::from_rgba_unmultiplied(60, 140, 240, 90)
+    } else {
+        Color32::from_rgba_unmultiplied(60, 140, 240, 75)
+    };
+
+    let mut line_no = 1usize;
+    let mut col_no = 1usize;
+
     for tok in tokens {
-        let slice = &text[tok.range];
-        let color = match tok.kind {
+        let base_color = match tok.kind {
             TokenKind::Keyword => theme.keyword,
             TokenKind::StringLiteral => theme.string_lit,
             TokenKind::Number => theme.number_lit,
@@ -209,15 +584,93 @@ fn build_highlight_job(text: &str, theme: &AppTheme, font_id: FontId) -> LayoutJ
             TokenKind::Operator | TokenKind::Punctuation => theme.operator,
             TokenKind::Identifier | TokenKind::Whitespace => theme.identifier,
         };
-        job.append(
-            slice,
-            0.0,
-            TextFormat {
-                font_id: font_id.clone(),
-                color,
-                ..Default::default()
-            },
-        );
+
+        let start = tok.range.start;
+        let slice = &text[tok.range.clone()];
+
+        // 特殊な背景オーバーレイが不要な単純トークンは一括 append して高速化する
+        let touches_cur_line = tok.range.end > cur_line_start && tok.range.start <= cur_line_end;
+        let touches_paren = paren_pair
+            .is_some_and(|(a, b)| tok.range.contains(&a) || tok.range.contains(&b));
+        let needs_per_char = touches_paren
+            || rect_sel.is_some()
+            || (show_invisibles && matches!(tok.kind, TokenKind::Whitespace));
+
+        if !needs_per_char {
+            let bg = if touches_cur_line && !slice.contains('\n') {
+                cur_line_bg
+            } else {
+                Color32::TRANSPARENT
+            };
+            job.append(
+                slice,
+                0.0,
+                TextFormat {
+                    font_id: font_id.clone(),
+                    color: base_color,
+                    background: bg,
+                    ..Default::default()
+                },
+            );
+            for ch in slice.chars() {
+                if ch == '\n' {
+                    line_no += 1;
+                    col_no = 1;
+                } else {
+                    col_no += 1;
+                }
+            }
+            continue;
+        }
+
+        for (rel_idx, ch) in slice.char_indices() {
+            let abs_idx = start + rel_idx;
+            let ch_str = &slice[rel_idx..rel_idx + ch.len_utf8()];
+            let in_rect = rect_sel.is_some_and(|rs| {
+                let (l0, l1, c0, c1) = rs.bounds();
+                line_no >= l0 && line_no <= l1 && col_no >= c0 && col_no <= c1
+            });
+            let is_paren = paren_pair.is_some_and(|(a, b)| abs_idx == a || abs_idx == b);
+            let is_invis = show_invisibles && matches!(ch, ' ' | '\t' | '\u{3000}');
+            let in_cur_line = abs_idx >= cur_line_start && abs_idx <= cur_line_end && ch != '\n';
+
+            let bg = if is_paren {
+                paren_bg
+            } else if in_rect {
+                rect_bg
+            } else if is_invis {
+                invis_bg
+            } else if in_cur_line {
+                cur_line_bg
+            } else {
+                Color32::TRANSPARENT
+            };
+
+            let underline = if is_invis && ch == '\u{3000}' {
+                egui::Stroke::new(1.5_f32, Color32::from_rgb(220, 120, 40))
+            } else {
+                egui::Stroke::NONE
+            };
+
+            job.append(
+                ch_str,
+                0.0,
+                TextFormat {
+                    font_id: font_id.clone(),
+                    color: base_color,
+                    background: bg,
+                    underline,
+                    ..Default::default()
+                },
+            );
+
+            if ch == '\n' {
+                line_no += 1;
+                col_no = 1;
+            } else {
+                col_no += 1;
+            }
+        }
     }
     job
 }
@@ -315,22 +768,322 @@ fn replace_current_or_next(
     }
 }
 
-/// すべてのマッチ箇所を後ろから順に一括置換する（オフセットずれを防ぐため逆順処理）。
+/// すべてのマッチ箇所を後ろから順に一括置換する（選択範囲内置換に対応）。
 fn replace_all_matches(
     tab: &mut SqlTab,
     state: &mut FindReplaceState,
     matches: &[(usize, usize)],
 ) {
-    if matches.is_empty() {
+    let target_matches: Vec<(usize, usize)> = if state.selection_only {
+        if let Some((a, b)) = tab.selection_byte_range {
+            matches
+                .iter()
+                .copied()
+                .filter(|&(s, e)| s >= a && e <= b)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        matches.to_vec()
+    };
+
+    if target_matches.is_empty() {
         state.status_msg = "一致なし".to_string();
         return;
     }
-    let count = matches.len();
-    for &(s, e) in matches.iter().rev() {
+    let count = target_matches.len();
+    for &(s, e) in target_matches.iter().rev() {
         tab.text.replace_range(s..e, &state.replace_with);
     }
     tab.dirty = true;
     state.status_msg = format!("{count} 件置換しました");
+}
+
+/// 選択行（またはカーソル行）に対して `-- ` 行コメントのトグルを行う。
+pub fn toggle_line_comment(tab: &mut SqlTab) {
+    let (start_b, end_b) = selected_line_byte_bounds(&tab.text, tab.selection_byte_range, tab.cursor_byte_offset);
+    let block = &tab.text[start_b..end_b];
+    let lines: Vec<&str> = block.split('\n').collect();
+    let all_commented = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .all(|l| l.trim_start().starts_with("--"));
+
+    let updated: Vec<String> = lines
+        .into_iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                l.to_string()
+            } else if all_commented {
+                let lead_len = l.len() - l.trim_start().len();
+                let trimmed = &l[lead_len..];
+                let body = trimmed
+                    .strip_prefix("-- ")
+                    .or_else(|| trimmed.strip_prefix("--"))
+                    .unwrap_or(trimmed);
+                format!("{}{body}", &l[..lead_len])
+            } else {
+                format!("-- {l}")
+            }
+        })
+        .collect();
+
+    tab.text.replace_range(start_b..end_b, &updated.join("\n"));
+    tab.dirty = true;
+}
+
+/// 選択範囲（未選択時はカーソル行）に対して `/* ... */` ブロックコメントのトグルを行う。
+pub fn toggle_block_comment(tab: &mut SqlTab) {
+    let (start_b, end_b) = tab.selection_byte_range.unwrap_or_else(|| {
+        selected_line_byte_bounds(&tab.text, None, tab.cursor_byte_offset)
+    });
+    let slice = &tab.text[start_b..end_b];
+    let trimmed = slice.trim();
+    let replaced = if trimmed.starts_with("/*") && trimmed.ends_with("*/") && trimmed.len() >= 4 {
+        trimmed[2..trimmed.len() - 2].trim().to_string()
+    } else {
+        format!("/* {slice} */")
+    };
+    tab.text.replace_range(start_b..end_b, &replaced);
+    tab.dirty = true;
+}
+
+/// 選択行（またはカーソル行）のインデント（4 スペース）を一括増減する。
+pub fn indent_selection(tab: &mut SqlTab, dedent: bool) {
+    let (start_b, end_b) = selected_line_byte_bounds(&tab.text, tab.selection_byte_range, tab.cursor_byte_offset);
+    let block = &tab.text[start_b..end_b];
+    let updated: Vec<String> = block
+        .split('\n')
+        .map(|l| {
+            if dedent {
+                if let Some(rest) = l.strip_prefix("    ") {
+                    rest.to_string()
+                } else if let Some(rest) = l.strip_prefix('\t') {
+                    rest.to_string()
+                } else {
+                    l.trim_start_matches(' ').to_string()
+                }
+            } else {
+                format!("    {l}")
+            }
+        })
+        .collect();
+    tab.text.replace_range(start_b..end_b, &updated.join("\n"));
+    tab.dirty = true;
+}
+
+/// 選択範囲（未選択時はエディタ全体）を大文字または小文字へ変換する。
+pub fn transform_selection_case(tab: &mut SqlTab, to_upper: bool) {
+    let (start_b, end_b) = tab
+        .selection_byte_range
+        .unwrap_or((0, tab.text.len()));
+    let slice = &tab.text[start_b..end_b];
+    let converted = if to_upper {
+        slice.to_uppercase()
+    } else {
+        slice.to_lowercase()
+    };
+    tab.text.replace_range(start_b..end_b, &converted);
+    tab.dirty = true;
+}
+
+/// アクティブタブの選択範囲（未選択時は全体）を SQL 整形する。
+pub fn format_active_sql(tab: &mut SqlTab) {
+    if let Some((a, b)) = tab.selection_byte_range {
+        let formatted = format_sql(&tab.text[a..b]);
+        tab.text.replace_range(a..b, &formatted);
+    } else {
+        tab.text = format_sql(&tab.text);
+    }
+    tab.dirty = true;
+}
+
+/// 矩形選択範囲のテキストを改行区切りで抽出する。
+pub fn extract_rect_text(text: &str, rect: RectSelection) -> String {
+    let (l0, l1, c0, c1) = rect.bounds();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    for line_no in l0..=l1 {
+        let Some(line) = lines.get(line_no.saturating_sub(1)) else {
+            break;
+        };
+        let slice: String = line
+            .chars()
+            .skip(c0.saturating_sub(1))
+            .take(c1.saturating_sub(c0) + 1)
+            .collect();
+        out.push(slice);
+    }
+    out.join("\n")
+}
+
+/// 矩形選択範囲のテキストを削除する。
+pub fn delete_rect_text(tab: &mut SqlTab, rect: RectSelection) {
+    let (l0, l1, c0, c1) = rect.bounds();
+    let mut lines: Vec<String> = tab.text.split('\n').map(str::to_string).collect();
+    for line_no in l0..=l1 {
+        let Some(line) = lines.get_mut(line_no.saturating_sub(1)) else {
+            break;
+        };
+        let chars: Vec<char> = line.chars().collect();
+        let start_c = c0.saturating_sub(1).min(chars.len());
+        let end_c = c1.min(chars.len());
+        if start_c < end_c {
+            let mut new_line = String::new();
+            for ch in &chars[..start_c] {
+                new_line.push(*ch);
+            }
+            for ch in &chars[end_c..] {
+                new_line.push(*ch);
+            }
+            *line = new_line;
+        }
+    }
+    tab.text = lines.join("\n");
+    tab.dirty = true;
+}
+
+/// カーソル位置のコンテキストに応じてコード補完候補リストを更新する。
+pub fn refresh_completion_items(
+    tab: &SqlTab,
+    completion: &mut CompletionState,
+    objects: &[SchemaObject],
+    selected_owner: &str,
+    actions: &mut Vec<AppAction>,
+) {
+    let (ctx, aliases) = analyze_completion_context(&tab.text, tab.cursor_byte_offset);
+    completion.items.clear();
+
+    match ctx {
+        CompletionContext::AliasColumns { qualifier, prefix } => {
+            completion.replace_prefix_len = prefix.len();
+            let pref_lower = prefix.to_ascii_lowercase();
+            let resolved_table = aliases
+                .get(&qualifier.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or(qualifier);
+            let cache_key = resolved_table.to_ascii_lowercase();
+
+            if let Some(cols) = completion.column_cache.get(&cache_key) {
+                for c in cols {
+                    if pref_lower.is_empty()
+                        || c.name.to_ascii_lowercase().starts_with(&pref_lower)
+                    {
+                        let detail = if c.comments.is_empty() {
+                            c.data_type.clone()
+                        } else {
+                            format!("{} ({})", c.data_type, c.comments)
+                        };
+                        completion.items.push(CompletionItem {
+                            label: c.name.clone(),
+                            detail,
+                            insert_text: c.name.clone(),
+                        });
+                    }
+                }
+            } else if !selected_owner.is_empty() && completion.requested_tables.insert(cache_key) {
+                actions.push(AppAction::LoadCompletionColumns {
+                    owner: selected_owner.to_string(),
+                    table_name: resolved_table,
+                });
+            }
+        }
+        CompletionContext::TableName { prefix } => {
+            completion.replace_prefix_len = prefix.len();
+            let pref_lower = prefix.to_ascii_lowercase();
+            for obj in objects {
+                if pref_lower.is_empty()
+                    || obj.name.to_ascii_lowercase().starts_with(&pref_lower)
+                {
+                    let detail = if obj.comments.is_empty() {
+                        obj.object_type.as_str().to_string()
+                    } else {
+                        format!("{} - {}", obj.object_type.as_str(), obj.comments)
+                    };
+                    completion.items.push(CompletionItem {
+                        label: obj.name.clone(),
+                        detail,
+                        insert_text: obj.name.clone(),
+                    });
+                }
+            }
+        }
+        CompletionContext::General { prefix } => {
+            completion.replace_prefix_len = prefix.len();
+            let pref_lower = prefix.to_ascii_lowercase();
+            for &kw in sql_keywords() {
+                if pref_lower.is_empty() || kw.to_ascii_lowercase().starts_with(&pref_lower) {
+                    completion.items.push(CompletionItem {
+                        label: kw.to_string(),
+                        detail: "keyword".to_string(),
+                        insert_text: kw.to_string(),
+                    });
+                }
+            }
+            for func in sql_builtin_functions() {
+                if pref_lower.is_empty() || func.name.to_ascii_lowercase().starts_with(&pref_lower)
+                {
+                    completion.items.push(CompletionItem {
+                        label: func.name.to_string(),
+                        detail: format!("{} — {}", func.signature, func.description),
+                        insert_text: format!("{}()", func.name),
+                    });
+                }
+            }
+            for obj in objects {
+                if pref_lower.is_empty()
+                    || obj.name.to_ascii_lowercase().starts_with(&pref_lower)
+                {
+                    let detail = if obj.comments.is_empty() {
+                        obj.object_type.as_str().to_string()
+                    } else {
+                        format!("{} - {}", obj.object_type.as_str(), obj.comments)
+                    };
+                    completion.items.push(CompletionItem {
+                        label: obj.name.clone(),
+                        detail,
+                        insert_text: obj.name.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    if completion.items.len() > 60 {
+        completion.items.truncate(60);
+    }
+}
+
+/// 選択中のコード補完候補をエディタのカーソル位置へ確定挿入する。
+fn apply_selected_completion(tab: &mut SqlTab, completion: &mut CompletionState) {
+    let Some(item) = completion.items.get(completion.selected_idx).cloned() else {
+        completion.open = false;
+        return;
+    };
+    let end = tab.cursor_byte_offset.min(tab.text.len());
+    let start = end.saturating_sub(completion.replace_prefix_len);
+    if tab.text.is_char_boundary(start) && tab.text.is_char_boundary(end) {
+        tab.text.replace_range(start..end, &item.insert_text);
+        tab.cursor_byte_offset = start + item.insert_text.len();
+        tab.dirty = true;
+    }
+    completion.open = false;
+}
+
+/// 選択範囲またはカーソル位置を含む行全体のバイト区間 `(line_start, line_end)` を返す。
+fn selected_line_byte_bounds(
+    text: &str,
+    sel: Option<(usize, usize)>,
+    cursor: usize,
+) -> (usize, usize) {
+    let (a, b) = sel.unwrap_or((cursor.min(text.len()), cursor.min(text.len())));
+    let start = text[..a.min(text.len())].rfind('\n').map_or(0, |i| i + 1);
+    let end_probe = b.min(text.len());
+    let end = text[end_probe..]
+        .find('\n')
+        .map_or(text.len(), |rel| end_probe + rel);
+    (start, end)
 }
 
 /// バイトインデックスを UTF-8 文字インデックス（`CCursor` 用）へ変換する。
@@ -344,6 +1097,36 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
     s.char_indices()
         .nth(char_idx)
         .map_or(s.len(), |(byte_i, _)| byte_i)
+}
+
+/// 1 始まりの `(行, 列)` からバイトオフセットを計算する（範囲外は末尾・行末へクランプ）。
+pub fn line_col_to_byte_offset(s: &str, line: usize, col: usize) -> usize {
+    let target_line = line.max(1);
+    let target_col = col.max(1);
+    let mut cur_line = 1usize;
+    let mut line_start = 0usize;
+
+    for (idx, ch) in s.char_indices() {
+        if cur_line == target_line {
+            break;
+        }
+        if ch == '\n' {
+            cur_line += 1;
+            line_start = idx + 1;
+        }
+    }
+    if cur_line < target_line {
+        return s.len();
+    }
+
+    let rest = &s[line_start..];
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    let line_slice = &rest[..line_end];
+    let col_byte = line_slice
+        .char_indices()
+        .nth(target_col - 1)
+        .map_or(line_slice.len(), |(i, _)| i);
+    line_start + col_byte
 }
 
 /// バイトオフセットから 1 始まりの `(行, 列)` を計算する。
@@ -406,5 +1189,38 @@ mod tests {
 
         let second_line_start = tab.text.find("SELECT 'あいう'").unwrap();
         assert_eq!(offset_to_line_col(&tab.text, second_line_start), (2, 1));
+        assert_eq!(line_col_to_byte_offset(&tab.text, 2, 1), second_line_start);
+        assert_eq!(line_col_to_byte_offset(&tab.text, 1, 9), "SELECT '".len());
+    }
+
+    #[test]
+    fn toggles_comments_indents_and_handles_rect_selection() {
+        let mut tab = SqlTab::new(1, "q.sql", "SELECT 1\nFROM DUAL");
+        tab.selection_byte_range = Some((0, tab.text.len()));
+        toggle_line_comment(&mut tab);
+        assert_eq!(tab.text, "-- SELECT 1\n-- FROM DUAL");
+        tab.selection_byte_range = Some((0, tab.text.len()));
+        toggle_line_comment(&mut tab);
+        assert_eq!(tab.text, "SELECT 1\nFROM DUAL");
+
+        tab.selection_byte_range = Some((0, tab.text.len()));
+        indent_selection(&mut tab, false);
+        assert_eq!(tab.text, "    SELECT 1\n    FROM DUAL");
+        tab.selection_byte_range = Some((0, tab.text.len()));
+        indent_selection(&mut tab, true);
+        assert_eq!(tab.text, "SELECT 1\nFROM DUAL");
+
+        let rect = RectSelection {
+            anchor_line: 1,
+            anchor_col: 1,
+            focus_line: 2,
+            focus_col: 4,
+        };
+        assert_eq!(extract_rect_text(&tab.text, rect), "SELE\nFROM");
+        delete_rect_text(&mut tab, rect);
+        assert_eq!(tab.text, "CT 1\n DUAL");
+
+        assert_eq!(build_column_ruler(20), "....+....1....+....2");
+        assert_eq!(find_matching_paren_pair("a(b(c))", 1), Some((1, 6)));
     }
 }

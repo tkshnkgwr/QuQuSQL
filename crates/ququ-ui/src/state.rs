@@ -1,9 +1,14 @@
 //! UI 全体で共有する状態モデルおよびアプリ本体へのコマンド定義モジュール。
 
 use ququ_core::{
-    AppConfig, ColumnDetail, ConnectCredentials, ConnectionProfile, EnvironmentTier, ObjectType,
-    QueryLogEntry, ResultSet, SchemaObject, StoragePaths, WindowState,
+    AppConfig, ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail,
+    EnvironmentTier, ExportOptions, FilterHistory, IndexDetail, LineEnding, ObjectDetailTab,
+    ObjectType, PrivilegeDetail, QueryHistoryEntry, QueryLogEntry, ResultSet, SchemaObject,
+    SpecExportFormat, SqlLibNode, StoragePaths, TextEncoding, TriggerDetail, WindowState,
+    scan_sql_lib_dir,
 };
+use ququ_sql::BindValue;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// SQL エディタ 1 タブ分の保持状態。
@@ -75,33 +80,21 @@ impl SqlTab {
 
 /// 文字コード識別子を正規化する。
 pub fn normalize_encoding(enc: &str) -> String {
-    match enc.trim().to_ascii_lowercase().as_str() {
-        "utf-8-bom" | "utf8-bom" | "utf-8 bom" => "utf-8-bom".to_string(),
-        _ => "utf-8".to_string(),
-    }
+    TextEncoding::from_id(enc).as_id().to_string()
 }
 
 /// 改行コード識別子を正規化する。
 pub fn normalize_line_ending(eol: &str) -> String {
-    match eol.trim().to_ascii_lowercase().as_str() {
-        "lf" => "lf".to_string(),
-        "cr" => "cr".to_string(),
-        _ => "crlf".to_string(),
-    }
+    LineEnding::from_id(eol).as_id().to_string()
 }
 
 /// ステータスバー向けの「文字コード, 改行コード」ラベルを生成する。
 pub fn format_encoding_label(encoding: &str, line_ending: &str) -> String {
-    let enc_str = match encoding.to_ascii_lowercase().as_str() {
-        "utf-8-bom" => "UTF-8 (BOM)",
-        _ => "UTF-8",
-    };
-    let eol_str = match line_ending.to_ascii_lowercase().as_str() {
-        "lf" => "LF",
-        "cr" => "CR",
-        _ => "CRLF",
-    };
-    format!("{enc_str}, {eol_str}")
+    format!(
+        "{}, {}",
+        TextEncoding::from_id(encoding).label(),
+        LineEnding::from_id(line_ending).label()
+    )
 }
 
 /// エディタの検索・置換バーの状態。
@@ -119,10 +112,105 @@ pub struct FindReplaceState {
     pub case_sensitive: bool,
     /// 正規表現モードが有効か
     pub use_regex: bool,
+    /// 選択範囲内のみ置換するか
+    pub selection_only: bool,
     /// 検索・置換結果のメッセージ
     pub status_msg: String,
     /// ジャンプ時にエディタへ反映待ちの選択範囲（バイトオフセット）
     pub pending_select_range: Option<(usize, usize)>,
+}
+
+/// エディタの矩形選択範囲（1 始まりの行・文字桁）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectSelection {
+    /// 始点行（1 始まり）
+    pub anchor_line: usize,
+    /// 始点列（1 始まり）
+    pub anchor_col: usize,
+    /// 終点行（1 始まり）
+    pub focus_line: usize,
+    /// 終点列（1 始まり）
+    pub focus_col: usize,
+}
+
+impl RectSelection {
+    /// 正規化された `(min_line, max_line, min_col, max_col)` を返す。
+    pub fn bounds(self) -> (usize, usize, usize, usize) {
+        (
+            self.anchor_line.min(self.focus_line),
+            self.anchor_line.max(self.focus_line),
+            self.anchor_col.min(self.focus_col),
+            self.anchor_col.max(self.focus_col),
+        )
+    }
+}
+
+/// SQL エディタ高度化機能（ルーラー・不可視文字可視化・矩形選択）の表示・操作状態。
+#[derive(Debug, Clone)]
+pub struct EditorOptions {
+    /// 上部カラムルーラー（10 桁目盛り）を表示するか
+    pub show_ruler: bool,
+    /// 空白・全角スペース・タブ・改行記号を可視化するか
+    pub show_invisibles: bool,
+    /// 矩形選択範囲（`Alt + Shift + 矢印` 等でアクティブ）
+    pub rect_selection: Option<RectSelection>,
+}
+
+impl Default for EditorOptions {
+    fn default() -> Self {
+        Self {
+            show_ruler: true,
+            show_invisibles: false,
+            rect_selection: None,
+        }
+    }
+}
+
+/// コード補完ポップアップの 1 候補エントリ。
+#[derive(Debug, Clone)]
+pub struct CompletionItem {
+    /// 表示ラベル
+    pub label: String,
+    /// 種別・コメント・シグネチャ等の補足説明
+    pub detail: String,
+    /// 確定時に挿入するテキスト
+    pub insert_text: String,
+}
+
+/// コード補完ポップアップおよびパラメータヒントの状態。
+#[derive(Debug, Clone, Default)]
+pub struct CompletionState {
+    /// 補完ポップアップ表示フラグ
+    pub open: bool,
+    /// 現在の補完候補一覧
+    pub items: Vec<CompletionItem>,
+    /// 選択中候補のインデックス
+    pub selected_idx: usize,
+    /// 確定時にカーソル直前から置換するバイト長（入力済みプレフィックス長）
+    pub replace_prefix_len: usize,
+    /// パラメータヒント表示テキスト（`Ctrl+Shift+Space`）
+    pub param_hint: Option<String>,
+    /// `alias.` カラム補完用のテーブル別カラムキャッシュ（キーは小文字テーブル名）
+    pub column_cache: HashMap<String, Vec<ColumnDetail>>,
+    /// DB へ非同期カラム取得要求済みのテーブル名集合
+    pub requested_tables: HashSet<String>,
+}
+
+/// バインド変数入力モーダルの状態。
+#[derive(Debug, Clone, Default)]
+pub struct BindDialogState {
+    /// モーダル表示フラグ
+    pub open: bool,
+    /// 展開対象の SQL（単文実行時）
+    pub sql_template: String,
+    /// 複数文スクリプト実行時か
+    pub is_script: bool,
+    /// スクリプト実行時のステートメント一覧
+    pub script_statements: Vec<String>,
+    /// 入力対象のバインド変数一覧（出現順）
+    pub vars: Vec<(String, BindValue)>,
+    /// 前回入力したバインド値の記憶マップ（キーは小文字変数名）
+    pub last_values: HashMap<String, BindValue>,
 }
 
 /// 左下ペインのサブタブ種別。
@@ -132,6 +220,12 @@ pub enum BottomTab {
     Log,
     /// クエリ結果グリッドタブ
     Grid,
+    /// 実行計画（Explain Plan）タブ
+    Explain,
+    /// SQL 実行履歴タブ
+    History,
+    /// SQL ライブラリタブ
+    SqlLib,
 }
 
 /// 確認モーダルで承認された後に実行するアクション種別。
@@ -271,6 +365,8 @@ pub enum AppAction {
     },
     /// 切断
     Disconnect,
+    /// 実行中のクエリ／スクリプト／フェッチを途中キャンセルする
+    CancelQuery,
     /// SQL 実行
     ExecuteSql {
         /// 実行する SQL 文
@@ -325,6 +421,17 @@ pub enum AppAction {
         /// オブジェクト名
         name: String,
     },
+    /// オブジェクト詳細ペインの指定タブデータを取得する
+    LoadObjectDetail {
+        /// スキーマ名
+        owner: String,
+        /// オブジェクト種別
+        object_type: ObjectType,
+        /// オブジェクト名
+        name: String,
+        /// 取得対象タブ
+        tab: ObjectDetailTab,
+    },
     /// カラム詳細を取得した後、全項目 SELECT 文をエディタへ挿入する
     InsertFullSelect {
         /// スキーマ名
@@ -354,8 +461,115 @@ pub enum AppAction {
     SaveProfiles,
     /// アプリ設定保存
     SaveConfig,
+    /// テーブル編集グリッドの WHERE / ORDER BY 抽出条件履歴を保存
+    SaveFilterHistory,
+    /// 指定 SQL の実行計画（Explain Plan）を取得する
+    ExplainPlan {
+        /// 解析対象の SQL 文
+        sql: String,
+    },
+    /// 複数選択したテーブルの仕様書を指定形式で一括出力する
+    ExportTableSpecs {
+        /// `(owner, table_name, comments)` 一覧
+        targets: Vec<(String, String, String)>,
+        /// 出力形式
+        format: SpecExportFormat,
+    },
+    /// コード補完（`alias.` カラム補完）用に指定テーブルのカラムを取得する
+    LoadCompletionColumns {
+        /// スキーマ名
+        owner: String,
+        /// テーブル名
+        table_name: String,
+    },
+    /// SQL ライブラリディレクトリを再走査する
+    RefreshSqlLib,
+    /// SQL ライブラリディレクトリをエクスプローラーで開く
+    OpenSqlLibDir,
+    /// SQL 実行履歴を全件クリアする
+    ClearQueryHistory,
     /// 未コミット確認後の強制終了実行
     ConfirmExitClose,
+}
+
+/// グリッド表示カスタマイズ・インメモリフィルタ＆ソート・グリッド内検索・出力ダイアログの共通状態。
+#[derive(Debug, Clone)]
+pub struct GridViewState {
+    /// グリッド内検索バー表示フラグ
+    pub search_open: bool,
+    /// グリッド内検索クエリ
+    pub search_query: String,
+    /// グリッド内検索で大文字・小文字を区別するか
+    pub search_case_sensitive: bool,
+    /// 現在フォーカス中の検索一致インデックス
+    pub search_current_idx: usize,
+    /// インメモリ行フィルタ文字列（空なら全行表示）
+    pub filter_text: String,
+    /// ソート対象列インデックス（`None` は元順）
+    pub sort_col: Option<usize>,
+    /// ソート昇順フラグ（`true`: 昇順、`false`: 降順）
+    pub sort_ascending: bool,
+    /// 左から固定表示（Freeze Panes）するデータ列数
+    pub frozen_cols: usize,
+    /// 非表示にしている列インデックス集合
+    pub hidden_cols: HashSet<usize>,
+    /// 列ごとのカスタム幅（自動調整やリセットで使用）
+    pub col_widths: HashMap<usize, f32>,
+    /// 列構成・幅変更時に `TableBuilder` ID を再生成するための世代番号
+    pub layout_version: u64,
+    /// セル内の不可視文字（スペース・タブ・改行）を可視化表示するか
+    pub show_invisible_chars: bool,
+    /// カスタムエクスポート（文字コード・囲み文字指定）ダイアログ表示フラグ
+    pub custom_export_open: bool,
+    /// カスタムエクスポート設定
+    pub custom_export_options: ExportOptions,
+    /// 連番入力ダイアログ表示フラグ（編集グリッド用）
+    pub sequence_dialog_open: bool,
+    /// 連番開始値
+    pub sequence_start: i64,
+    /// 連番増分ステップ
+    pub sequence_step: i64,
+    /// 連番接頭辞（空なら数値型として入力）
+    pub sequence_prefix: String,
+}
+
+impl Default for GridViewState {
+    fn default() -> Self {
+        Self {
+            search_open: false,
+            search_query: String::new(),
+            search_case_sensitive: false,
+            search_current_idx: 0,
+            filter_text: String::new(),
+            sort_col: None,
+            sort_ascending: true,
+            frozen_cols: 0,
+            hidden_cols: HashSet::new(),
+            col_widths: HashMap::new(),
+            layout_version: 0,
+            show_invisible_chars: false,
+            custom_export_open: false,
+            custom_export_options: ExportOptions::default(),
+            sequence_dialog_open: false,
+            sequence_start: 1,
+            sequence_step: 1,
+            sequence_prefix: String::new(),
+        }
+    }
+}
+
+impl GridViewState {
+    /// 新しい結果セットやテーブルを読み込んだ際にソート・非表示列・列幅をリセットする。
+    pub fn reset_for_new_dataset(&mut self) {
+        self.filter_text.clear();
+        self.sort_col = None;
+        self.sort_ascending = true;
+        self.frozen_cols = 0;
+        self.hidden_cols.clear();
+        self.col_widths.clear();
+        self.search_current_idx = 0;
+        self.layout_version = self.layout_version.wrapping_add(1);
+    }
 }
 
 /// テーブル直接編集モードの状態（テーブルデータ・差分パッチ・選択矩形・インライン編集）。
@@ -475,11 +689,27 @@ pub struct UiState {
     pub next_tab_id: usize,
     /// 検索・置換パネル状態
     pub find_replace: FindReplaceState,
+    /// SQL エディタ高度化オプション（ルーラー・不可視文字・矩形選択）
+    pub editor_opts: EditorOptions,
+    /// コード補完＆パラメータヒント状態
+    pub completion: CompletionState,
+    /// バインド変数入力モーダル状態
+    pub bind_dialog: BindDialogState,
 
     /// 左下ペインの選択中サブタブ
     pub bottom_tab: BottomTab,
     /// SQL 実行ログ一覧
     pub logs: Vec<QueryLogEntry>,
+    /// 最新の実行計画（Explain Plan）出力テキスト
+    pub explain_plan_text: String,
+    /// 永続化された SQL 実行履歴一覧
+    pub query_history: Vec<QueryHistoryEntry>,
+    /// SQL 実行履歴の検索フィルタ
+    pub history_filter: String,
+    /// SQL ライブラリのツリーノード一覧
+    pub sql_lib_nodes: Vec<SqlLibNode>,
+    /// SQL ライブラリの検索フィルタ
+    pub sql_lib_filter: String,
     /// 最新の SELECT 結果セット
     pub result: Option<ResultSet>,
     /// 結果グリッドで選択中の終点セル `(row, col)`
@@ -490,6 +720,12 @@ pub struct UiState {
     pub grid_selecting: bool,
     /// テーブル直接編集モードの状態（有効時はこちらを優先描画する）
     pub grid_editor: Option<GridEditorState>,
+    /// グリッド表示カスタマイズ・インメモリ検索／フィルタ／ソート状態
+    pub grid_view: GridViewState,
+    /// テーブル編集グリッドの WHERE / ORDER BY 抽出条件履歴
+    pub filter_history: FilterHistory,
+    /// エラーログクリック等で予約されたエディタジャンプ先（1 始まりの `(line, col)`）
+    pub pending_editor_jump: Option<(usize, usize)>,
 
     /// スキーマ一覧
     pub owners: Vec<String>,
@@ -501,13 +737,29 @@ pub struct UiState {
     pub object_filter: String,
     /// 取得済みオブジェクト一覧
     pub objects: Vec<SchemaObject>,
-    /// 選択中のオブジェクトインデックス
+    /// 選択中のオブジェクトインデックス（詳細ペイン表示対象）
     pub selected_object_idx: Option<usize>,
+    /// 複数選択中のオブジェクトインデックス集合（仕様書一括出力用）
+    pub selected_object_indices: HashSet<usize>,
 
-    /// カラム詳細のフィルタ文字列
+    /// オブジェクト詳細ペインの選択中タブ
+    pub active_detail_tab: ObjectDetailTab,
+    /// カラム・詳細ペインのフィルタ文字列
     pub column_filter: String,
     /// 選択中オブジェクトのカラム一覧
     pub columns: Vec<ColumnDetail>,
+    /// 選択中オブジェクトのインデックス一覧
+    pub detail_indexes: Vec<IndexDetail>,
+    /// 選択中オブジェクトの制約一覧
+    pub detail_constraints: Vec<ConstraintDetail>,
+    /// 選択中オブジェクトの被参照制約一覧（`R_Constraint`）
+    pub detail_r_constraints: Vec<ConstraintDetail>,
+    /// 選択中オブジェクトのトリガ一覧
+    pub detail_triggers: Vec<TriggerDetail>,
+    /// 選択中オブジェクトの権限一覧
+    pub detail_privileges: Vec<PrivilegeDetail>,
+    /// 選択中オブジェクトの DDL 定義テキスト
+    pub detail_ddl: String,
     /// カラム詳細ペインで選択中のカラムインデックス
     pub selected_column_idx: Option<usize>,
     /// カラム読込完了後に全項目 SELECT 文を挿入待ちのテーブル名
@@ -546,6 +798,14 @@ impl UiState {
         );
 
         let default_selected = profiles.first().map(|p| p.id.clone());
+        let filter_history = storage
+            .as_ref()
+            .map(StoragePaths::load_filter_history)
+            .unwrap_or_default();
+        let sql_lib_nodes = storage
+            .as_ref()
+            .map(|s| scan_sql_lib_dir(&s.sql_lib_dir()))
+            .unwrap_or_default();
         let login_dialog = LoginDialogState {
             open: true,
             selected_profile_id: default_selected,
@@ -569,21 +829,40 @@ impl UiState {
             tab_scroll_offset: 0.0,
             next_tab_id: 2,
             find_replace: FindReplaceState::default(),
+            editor_opts: EditorOptions::default(),
+            completion: CompletionState::default(),
+            bind_dialog: BindDialogState::default(),
             bottom_tab: BottomTab::Log,
             logs: Vec::new(),
+            explain_plan_text: String::new(),
+            query_history: Vec::new(),
+            history_filter: String::new(),
+            sql_lib_nodes,
+            sql_lib_filter: String::new(),
             result: None,
             selected_cell: None,
             selection_anchor: None,
             grid_selecting: false,
             grid_editor: None,
+            grid_view: GridViewState::default(),
+            filter_history,
+            pending_editor_jump: None,
             owners: Vec::new(),
             selected_owner: String::new(),
             selected_object_type: ObjectType::Table,
             object_filter: String::new(),
             objects: Vec::new(),
             selected_object_idx: None,
+            selected_object_indices: HashSet::new(),
+            active_detail_tab: ObjectDetailTab::Column,
             column_filter: String::new(),
             columns: Vec::new(),
+            detail_indexes: Vec::new(),
+            detail_constraints: Vec::new(),
+            detail_r_constraints: Vec::new(),
+            detail_triggers: Vec::new(),
+            detail_privileges: Vec::new(),
+            detail_ddl: String::new(),
             selected_column_idx: None,
             pending_select_insert_table: None,
             login_dialog,
@@ -619,6 +898,71 @@ impl UiState {
         );
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+    }
+
+    /// 指定タイトル・本文を持つ新しい SQL タブを追加してフォーカスを移す。
+    pub fn add_tab_with_content(
+        &mut self,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        dirty: bool,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let mut tab = SqlTab::new_with_format(
+            id,
+            title,
+            text,
+            &self.config.default_encoding,
+            &self.config.default_line_ending,
+        );
+        tab.dirty = dirty;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    /// 指定インデックスのタブを複製して直後に挿入し、フォーカスを移す。
+    pub fn duplicate_tab(&mut self, index: usize) {
+        let Some(src) = self.tabs.get(index).cloned() else {
+            return;
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let mut copy = SqlTab::new_with_format(
+            id,
+            format!("{}_copy", src.title),
+            src.text,
+            &src.encoding,
+            &src.line_ending,
+        );
+        copy.dirty = true;
+        let insert_pos = (index + 1).min(self.tabs.len());
+        self.tabs.insert(insert_pos, copy);
+        self.active_tab = insert_pos;
+    }
+
+    /// 指定インデックスのタブを左へ 1 つ移動する。
+    pub fn move_tab_left(&mut self, index: usize) {
+        if index > 0 && index < self.tabs.len() {
+            self.tabs.swap(index - 1, index);
+            if self.active_tab == index {
+                self.active_tab = index - 1;
+            } else if self.active_tab == index - 1 {
+                self.active_tab = index;
+            }
+        }
+    }
+
+    /// 指定インデックスのタブを右へ 1 つ移動する。
+    pub fn move_tab_right(&mut self, index: usize) {
+        if index + 1 < self.tabs.len() {
+            self.tabs.swap(index, index + 1);
+            if self.active_tab == index {
+                self.active_tab = index + 1;
+            } else if self.active_tab == index + 1 {
+                self.active_tab = index;
+            }
+        }
     }
 
     /// 指定インデックスのタブを閉じる（最後の 1 タブは閉じない）。

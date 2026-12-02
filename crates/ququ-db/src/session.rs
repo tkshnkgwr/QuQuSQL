@@ -2,11 +2,22 @@
 
 use anyhow::Result;
 use ququ_core::{
-    ColumnDetail, ConnectCredentials, ConnectionProfile, ObjectType, ResultSet, SchemaObject,
+    ColumnDetail, ConnectCredentials, ConnectionProfile, ConstraintDetail, IndexDetail, ObjectType,
+    PrivilegeDetail, ResultSet, SchemaObject, TriggerDetail,
 };
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// 各 RDBMS ドライバが実装する統一セッションインターフェース。
 pub trait DbSession: Send {
+    /// クエリ実行中の中断用フック（SQLite の `InterruptHandle` 等）を返す。
+    fn cancel_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        None
+    }
+
+    /// フェッチループ等で参照するキャンセルフラグを設定する。
+    fn set_cancel_flag(&mut self, _flag: Arc<AtomicBool>) {}
+
     /// SELECT 等の参照系クエリを実行し、最大 `fetch_limit` 件（0 なら全件）を返す。
     fn execute_query(&mut self, sql: &str, fetch_limit: usize) -> Result<ResultSet>;
     /// 既存クエリの続きを指定オフセット・件数で追加取得する。
@@ -30,8 +41,40 @@ pub trait DbSession: Send {
     fn list_objects(&mut self, owner: &str, object_type: &ObjectType) -> Result<Vec<SchemaObject>>;
     /// 指定テーブル・ビューのカラム詳細を取得する。
     fn list_columns(&mut self, owner: &str, table_name: &str) -> Result<Vec<ColumnDetail>>;
+    /// 指定テーブルのインデックス一覧を取得する。
+    fn list_indexes(&mut self, _owner: &str, _table_name: &str) -> Result<Vec<IndexDetail>> {
+        Ok(Vec::new())
+    }
+    /// 指定テーブルの制約一覧を取得する。
+    fn list_constraints(
+        &mut self,
+        _owner: &str,
+        _table_name: &str,
+    ) -> Result<Vec<ConstraintDetail>> {
+        Ok(Vec::new())
+    }
+    /// 指定テーブルを参照している外部キー制約（R_Constraint）一覧を取得する。
+    fn list_referencing_constraints(
+        &mut self,
+        _owner: &str,
+        _table_name: &str,
+    ) -> Result<Vec<ConstraintDetail>> {
+        Ok(Vec::new())
+    }
+    /// 指定テーブルのトリガ一覧を取得する。
+    fn list_triggers(&mut self, _owner: &str, _table_name: &str) -> Result<Vec<TriggerDetail>> {
+        Ok(Vec::new())
+    }
+    /// 指定オブジェクトの権限一覧を取得する。
+    fn list_privileges(&mut self, _owner: &str, _table_name: &str) -> Result<Vec<PrivilegeDetail>> {
+        Ok(Vec::new())
+    }
     /// 指定オブジェクトの CREATE DDL 文を取得する。
     fn get_ddl(&mut self, owner: &str, object_type: &ObjectType, name: &str) -> Result<String>;
+    /// 指定 SQL 文の実行計画（Explain Plan）をインデントテキスト形式で取得する。
+    fn explain_plan(&mut self, _sql: &str) -> Result<String> {
+        anyhow::bail!("このドライバは実行計画の取得に対応していません。")
+    }
     /// OSqlGrid 直接編集向けにテーブルデータと行識別キー（ROWID 等）を取得する。
     fn load_table_for_edit(
         &mut self,

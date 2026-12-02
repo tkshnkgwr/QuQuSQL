@@ -91,6 +91,110 @@ pub struct ColumnDetail {
     pub comments: String,
 }
 
+/// オブジェクト詳細ペインに表示するインデックス定義情報。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexDetail {
+    /// インデックス名
+    pub name: String,
+    /// 一意性（`UNIQUE` / `NONUNIQUE`）
+    pub uniqueness: String,
+    /// インデックス種別（`NORMAL` / `BITMAP` / `UNIQUE` 等）
+    pub index_type: String,
+    /// 対象カラム一覧（カンマ区切り）
+    pub columns: String,
+    /// ステータス（`VALID` / `UNUSABLE` 等）
+    pub status: String,
+}
+
+/// オブジェクト詳細ペインに表示する制約定義情報（`Constraint` / `R_Constraint` 共通）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstraintDetail {
+    /// 制約名
+    pub name: String,
+    /// 制約種別（`PRIMARY KEY` / `UNIQUE` / `FOREIGN KEY` / `CHECK` 等）
+    pub constraint_type: String,
+    /// 対象カラム一覧（カンマ区切り）
+    pub columns: String,
+    /// CHECK 条件式や参照先情報（`OWNER.TABLE (CONSTRAINT)` 等）
+    pub detail: String,
+    /// ステータス（`ENABLED` / `DISABLED` 等）
+    pub status: String,
+}
+
+/// オブジェクト詳細ペインに表示するトリガ定義情報。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerDetail {
+    /// トリガ名
+    pub name: String,
+    /// トリガ種別（`BEFORE EACH ROW` / `AFTER STATEMENT` 等）
+    pub trigger_type: String,
+    /// 発火イベント（`INSERT OR UPDATE` 等）
+    pub triggering_event: String,
+    /// ステータス（`ENABLED` / `DISABLED`）
+    pub status: String,
+}
+
+/// オブジェクト詳細ペインに表示する権限情報。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivilegeDetail {
+    /// 権限付与先ユーザー・ロール
+    pub grantee: String,
+    /// 権限付与元ユーザー
+    pub grantor: String,
+    /// 権限種別（`SELECT` / `INSERT` / `UPDATE` / `DELETE` 等）
+    pub privilege: String,
+    /// GRANT OPTION の有無（`YES` / `NO`）
+    pub grantable: String,
+}
+
+/// オブジェクト詳細ペインの選択中タブ種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ObjectDetailTab {
+    /// カラム一覧
+    #[default]
+    Column,
+    /// インデックス一覧
+    Index,
+    /// 制約一覧（PK / UK / FK / CHECK）
+    Constraint,
+    /// 被参照制約一覧（このテーブルを参照している外部キー）
+    RConstraint,
+    /// トリガ一覧
+    Trigger,
+    /// 権限一覧
+    Privilege,
+    /// DDL（ソース定義）
+    Ddl,
+}
+
+impl ObjectDetailTab {
+    /// 全タブの定義順配列を返す。
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Column,
+            Self::Index,
+            Self::Constraint,
+            Self::RConstraint,
+            Self::Trigger,
+            Self::Privilege,
+            Self::Ddl,
+        ]
+    }
+
+    /// UI タブ見出しラベルを返す。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Column => "Column",
+            Self::Index => "Index",
+            Self::Constraint => "Constraint",
+            Self::RConstraint => "R_Constraint",
+            Self::Trigger => "Trigger",
+            Self::Privilege => "Privilege",
+            Self::Ddl => "DDL",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

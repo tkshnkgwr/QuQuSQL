@@ -87,6 +87,147 @@ pub fn is_dml_without_where(sql: &str) -> bool {
     matches!(first_kw.as_deref(), Some("UPDATE") | Some("DELETE")) && !has_top_level_where
 }
 
+/// 単一テーブルに対する `SELECT` 文から抽出した編集グリッド移行用ターゲット情報。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleTableQuery {
+    /// スキーマ名（未指定時は `None`）
+    pub owner: Option<String>,
+    /// テーブル名
+    pub table: String,
+    /// トップレベル `WHERE` 句（`WHERE` キーワード自体は除く）
+    pub where_clause: String,
+    /// トップレベル `ORDER BY` 句（`ORDER BY` キーワード自体は除く）
+    pub order_by: String,
+}
+
+/// 単一テーブルの `SELECT` 文であれば対象テーブル名・`WHERE`・`ORDER BY` を抽出する。
+///
+/// `JOIN` / `GROUP BY` / `UNION` / 複数テーブル（カンマ結合）/ サブクエリ `FROM (...)` を含む場合は `None` を返す。
+pub fn extract_single_table_select(sql: &str) -> Option<SingleTableQuery> {
+    let tokens = tokenize(sql);
+    let sig: Vec<_> = tokens
+        .iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+
+    let first = sig.first()?;
+    if !sql[first.range.clone()].eq_ignore_ascii_case("SELECT") {
+        return None;
+    }
+
+    let mut depth = 0usize;
+    let mut from_idx: Option<usize> = None;
+    let mut where_idx: Option<usize> = None;
+    let mut order_idx: Option<usize> = None;
+    let mut end_byte = sql.len();
+
+    for (i, tok) in sig.iter().enumerate() {
+        let text = &sql[tok.range.clone()];
+        if text == "(" {
+            depth += 1;
+            continue;
+        }
+        if text == ")" {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth != 0 {
+            continue;
+        }
+        if text == ";" {
+            end_byte = tok.range.start;
+            break;
+        }
+        let upper = text.to_ascii_uppercase();
+        match upper.as_str() {
+            "JOIN" | "UNION" | "INTERSECT" | "MINUS" | "EXCEPT" | "GROUP" | "HAVING" => {
+                return None;
+            }
+            "FROM" if from_idx.is_none() => {
+                from_idx = Some(i);
+            }
+            "WHERE" if from_idx.is_some() && where_idx.is_none() => {
+                where_idx = Some(i);
+            }
+            "ORDER" if from_idx.is_some() && order_idx.is_none() => {
+                if let Some(next) = sig.get(i + 1)
+                    && sql[next.range.clone()].eq_ignore_ascii_case("BY")
+                {
+                    order_idx = Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let fi = from_idx?;
+    let from_end = where_idx
+        .or(order_idx)
+        .unwrap_or_else(|| {
+            sig.iter()
+                .position(|t| &sql[t.range.clone()] == ";")
+                .unwrap_or(sig.len())
+        });
+
+    let from_slice = sig.get(fi + 1..from_end)?;
+    if from_slice.is_empty() {
+        return None;
+    }
+    // サブクエリやカンマ結合は対象外
+    for tok in from_slice {
+        let t = &sql[tok.range.clone()];
+        if t == "(" || t == "," {
+            return None;
+        }
+    }
+
+    let unquote = |s: &str| -> String {
+        let trimmed = s.trim();
+        if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+            trimmed[1..trimmed.len() - 1].replace("\"\"", "\"")
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    let (owner, table) = if from_slice.len() >= 3 && &sql[from_slice[1].range.clone()] == "." {
+        (
+            Some(unquote(&sql[from_slice[0].range.clone()])),
+            unquote(&sql[from_slice[2].range.clone()]),
+        )
+    } else {
+        (None, unquote(&sql[from_slice[0].range.clone()]))
+    };
+
+    if table.is_empty() {
+        return None;
+    }
+
+    let where_clause = if let Some(wi) = where_idx {
+        let w_start = sig[wi].range.end;
+        let w_end = order_idx
+            .map(|oi| sig[oi].range.start)
+            .unwrap_or(end_byte);
+        sql.get(w_start..w_end).unwrap_or("").trim().to_string()
+    } else {
+        String::new()
+    };
+
+    let order_by = if let Some(oi) = order_idx {
+        let by_end = sig.get(oi + 1).map(|t| t.range.end).unwrap_or(end_byte);
+        sql.get(by_end..end_byte).unwrap_or("").trim().to_string()
+    } else {
+        String::new()
+    };
+
+    Some(SingleTableQuery {
+        owner,
+        table,
+        where_clause,
+        order_by,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +279,25 @@ mod tests {
         ));
         assert!(!is_dml_without_where("DELETE FROM users WHERE id = 1"));
         assert!(!is_dml_without_where("SELECT * FROM users"));
+    }
+
+    #[test]
+    fn extracts_single_table_select_and_rejects_joins() {
+        let q = extract_single_table_select(
+            "SELECT id, name FROM SCOTT.EMP e WHERE e.sal > 1000 ORDER BY e.id DESC;",
+        )
+        .unwrap();
+        assert_eq!(q.owner.as_deref(), Some("SCOTT"));
+        assert_eq!(q.table, "EMP");
+        assert_eq!(q.where_clause, "e.sal > 1000");
+        assert_eq!(q.order_by, "e.id DESC");
+
+        let q2 = extract_single_table_select("SELECT * FROM users").unwrap();
+        assert_eq!(q2.owner, None);
+        assert_eq!(q2.table, "users");
+
+        assert!(extract_single_table_select("SELECT * FROM a JOIN b ON a.id = b.id").is_none());
+        assert!(extract_single_table_select("SELECT * FROM a, b WHERE a.id = b.id").is_none());
+        assert!(extract_single_table_select("SELECT dept, COUNT(*) FROM emp GROUP BY dept").is_none());
     }
 }

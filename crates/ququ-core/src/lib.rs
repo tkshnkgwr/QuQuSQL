@@ -27,27 +27,38 @@
 
 #![warn(missing_docs)]
 
+pub mod encoding;
 pub mod export;
 pub mod grid_edit;
 pub mod metadata;
 pub mod profile;
 pub mod result_set;
+pub mod spec_export;
 pub mod tns;
 pub mod value;
 
+pub use encoding::{LineEnding, TextEncoding, detect_and_decode_text, encode_text};
 pub use export::{
-    export_csv, export_csv_with_header, export_insert_sql, export_tsv, format_sql_literal,
-    parse_tsv, quote_identifier,
+    ExportEncoding, ExportOptions, encode_export_bytes, export_csv, export_csv_with_header,
+    export_delimited_with_options, export_in_clause, export_insert_sql, export_json,
+    export_markdown, export_tsv, format_sql_literal, parse_tsv, quote_identifier,
 };
 pub use grid_edit::{
     DisplayRowKind, EditableTableData, GridEditOp, GridPatch, InsertedRowSlot, ParameterizedDml,
     RowKey, SelectionStats, SqlDialect, compute_selection_stats, parse_cell_input,
 };
-pub use metadata::{ColumnDetail, ObjectType, SchemaObject};
+pub use metadata::{
+    ColumnDetail, ConstraintDetail, IndexDetail, ObjectDetailTab, ObjectType, PrivilegeDetail,
+    SchemaObject, TriggerDetail,
+};
 pub use profile::{
-    AppConfig, ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, OracleConnectMode,
-    StoragePaths, WindowState,
+    AppConfig, ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, FilterHistory,
+    OracleConnectMode, QueryHistoryEntry, SqlLibNode, StoragePaths, WindowState, scan_sql_lib_dir,
 };
 pub use result_set::{ColumnMeta, QueryLogEntry, QueryOutcome, ResultSet};
+pub use spec_export::{
+    SpecExportFormat, TableSpec, export_table_specs_csv, export_table_specs_html,
+    export_table_specs_markdown, export_table_specs_xlsx,
+};
 pub use tns::{TnsEntry, find_tnsnames_path, parse_tnsnames};
 pub use value::CellValue;

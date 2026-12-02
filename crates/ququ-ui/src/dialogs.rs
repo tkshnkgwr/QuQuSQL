@@ -750,21 +750,18 @@ pub fn render_settings_dialog(
 
                             ui.label("新規タブの文字コード:");
                             egui::ComboBox::from_id_salt("settings_encoding_combo")
-                                .selected_text(match state.config.default_encoding.as_str() {
-                                    "utf-8-bom" => "UTF-8 (BOM付き)",
-                                    _ => "UTF-8",
-                                })
+                                .selected_text(
+                                    ququ_core::TextEncoding::from_id(&state.config.default_encoding)
+                                        .label(),
+                                )
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut state.config.default_encoding,
-                                        "utf-8".to_string(),
-                                        "UTF-8",
-                                    );
-                                    ui.selectable_value(
-                                        &mut state.config.default_encoding,
-                                        "utf-8-bom".to_string(),
-                                        "UTF-8 (BOM付き)",
-                                    );
+                                    for &enc in ququ_core::TextEncoding::all() {
+                                        ui.selectable_value(
+                                            &mut state.config.default_encoding,
+                                            enc.as_id().to_string(),
+                                            enc.label(),
+                                        );
+                                    }
                                 });
                             ui.end_row();
 
@@ -871,6 +868,10 @@ pub fn render_settings_dialog(
                     ui.checkbox(
                         &mut state.config.collapse_production_connections,
                         "ログイン画面で本番環境セクションを初期折りたたみ状態にする",
+                    );
+                    ui.checkbox(
+                        &mut state.config.auto_save_log,
+                        "SQL 実行ログを日別ファイルへ自動追記保存する (%LOCALAPPDATA%\\QuQuSQL\\logs)",
                     );
                 });
 
@@ -997,4 +998,134 @@ pub fn render_version_dialog(ctx: &egui::Context, state: &mut UiState) {
     if !open {
         state.show_version_dialog = false;
     }
+}
+
+/// バインド変数入力モーダル確定後に実行すべき展開済み SQL 結果。
+pub enum BindSubmitResult {
+    /// 単文 SQL の展開結果
+    Single(String),
+    /// 複数文スクリプトの展開結果
+    Script(Vec<String>),
+}
+
+/// バインド変数（`:var_name`）の値・型を入力するモーダルを描画する。
+pub fn render_bind_dialog(ctx: &egui::Context, state: &mut UiState) -> Option<BindSubmitResult> {
+    if !state.bind_dialog.open {
+        return None;
+    }
+
+    let mut open = state.bind_dialog.open;
+    let mut execute_clicked = false;
+    let mut cancel_clicked = false;
+
+    egui::Window::new("バインド変数の入力")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([460.0, 280.0])
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new("SQL 内のバインド変数（:name）に設定する型と値を入力してください（前回値を自動記憶します）。")
+                    .small()
+                    .color(Color32::GRAY),
+            );
+            ui.separator();
+
+            egui::ScrollArea::vertical()
+                .id_salt("bind_vars_scroll")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("bind_vars_grid")
+                        .num_columns(3)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.strong("変数名");
+                            ui.strong("型");
+                            ui.strong("値");
+                            ui.end_row();
+
+                            for (idx, (name, val)) in state.bind_dialog.vars.iter_mut().enumerate() {
+                                ui.label(RichText::new(format!(":{name}")).monospace().strong());
+                                egui::ComboBox::from_id_salt(("bind_ty", idx))
+                                    .width(86.0)
+                                    .selected_text(val.value_type.label())
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut val.value_type,
+                                            ququ_sql::BindValueType::String,
+                                            ququ_sql::BindValueType::String.label(),
+                                        );
+                                        ui.selectable_value(
+                                            &mut val.value_type,
+                                            ququ_sql::BindValueType::Number,
+                                            ququ_sql::BindValueType::Number.label(),
+                                        );
+                                        ui.selectable_value(
+                                            &mut val.value_type,
+                                            ququ_sql::BindValueType::Null,
+                                            ququ_sql::BindValueType::Null.label(),
+                                        );
+                                    });
+                                let enabled = val.value_type != ququ_sql::BindValueType::Null;
+                                ui.add_enabled(
+                                    enabled,
+                                    egui::TextEdit::singleline(&mut val.raw_value)
+                                        .desired_width(210.0)
+                                        .hint_text(if enabled { "値を入力..." } else { "NULL" }),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+
+            ui.separator();
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("適用して実行").clicked() {
+                    execute_clicked = true;
+                }
+                if ui.button("キャンセル").clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    cancel_clicked = true;
+                }
+            });
+        });
+
+    if execute_clicked {
+        let dialect = match state
+            .active_profile
+            .as_ref()
+            .map(|p| p.db_type)
+            .unwrap_or(ququ_core::DbType::Sqlite)
+        {
+            ququ_core::DbType::Oracle => ququ_core::SqlDialect::Oracle,
+            ququ_core::DbType::Sqlite => ququ_core::SqlDialect::Sqlite,
+        };
+        let mut map = std::collections::HashMap::new();
+        for (name, val) in &state.bind_dialog.vars {
+            let key = name.to_ascii_lowercase();
+            state.bind_dialog.last_values.insert(key.clone(), val.clone());
+            map.insert(key, val.clone());
+        }
+        state.bind_dialog.open = false;
+        if state.bind_dialog.is_script {
+            let expanded = state
+                .bind_dialog
+                .script_statements
+                .iter()
+                .map(|s| ququ_sql::apply_bind_variables(s, &map, dialect))
+                .collect();
+            return Some(BindSubmitResult::Script(expanded));
+        } else {
+            let expanded =
+                ququ_sql::apply_bind_variables(&state.bind_dialog.sql_template, &map, dialect);
+            return Some(BindSubmitResult::Single(expanded));
+        }
+    }
+
+    if cancel_clicked || !open {
+        state.bind_dialog.open = false;
+    }
+    None
 }

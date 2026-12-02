@@ -8,8 +8,10 @@
 use anyhow::Result;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 use ququ_core::{
-    ConnectCredentials, ConnectionProfile, DbType, QueryOutcome, StoragePaths,
-    profile::ConnectionsFile,
+    ConnectCredentials, ConnectionProfile, DbType, QueryHistoryEntry, QueryOutcome,
+    SpecExportFormat, StoragePaths, export_table_specs_csv, export_table_specs_html,
+    export_table_specs_markdown, export_table_specs_xlsx, profile::ConnectionsFile,
+    scan_sql_lib_dir,
 };
 use ququ_db::{DbCommand, DbEvent, DbSession, DbSessionFactory, DbWorker};
 use ququ_db_oracle::OracleSession;
@@ -54,6 +56,7 @@ struct QuQuApp {
     pending_profile: Option<ConnectionProfile>,
     last_dark_mode: bool,
     script_running: bool,
+    position_guard_checked: bool,
 }
 
 impl QuQuApp {
@@ -84,13 +87,65 @@ impl QuQuApp {
         });
         let worker = DbWorker::spawn(Arc::new(UnifiedDbFactory), repaint_cb);
 
-        let state = UiState::new(config, window_state, connections.connections, storage);
+        let mut state = UiState::new(config, window_state, connections.connections, storage);
+        if let Some(st) = &state.storage {
+            state.query_history = load_query_history_from_sqlite(&st.query_history_db());
+        }
         Self {
             state,
             worker,
             pending_profile: None,
             last_dark_mode,
             script_running: false,
+            position_guard_checked: false,
+        }
+    }
+
+    /// 実行履歴（`query_history.sqlite`）への保存および自動ログファイル追記を実行する。
+    fn persist_history_and_log(
+        &mut self,
+        sql: &str,
+        summary: &str,
+        is_error: bool,
+        elapsed_ms: Option<u64>,
+    ) {
+        let executed_at = chrono::Local::now().format("%Y/%m/%d %H:%M:%S").to_string();
+        let target = self
+            .state
+            .active_profile
+            .as_ref()
+            .map(ConnectionProfile::display_target)
+            .unwrap_or_else(|| "未接続".to_string());
+
+        if let Some(st) = &self.state.storage {
+            if let Ok(id) = insert_query_history_sqlite(
+                &st.query_history_db(),
+                &executed_at,
+                &target,
+                sql,
+                summary,
+                is_error,
+                elapsed_ms,
+            ) {
+                self.state.query_history.insert(
+                    0,
+                    QueryHistoryEntry {
+                        id,
+                        executed_at: executed_at.clone(),
+                        target: target.clone(),
+                        sql: sql.to_string(),
+                        summary: summary.to_string(),
+                        is_error,
+                        elapsed_ms,
+                    },
+                );
+                if self.state.query_history.len() > 500 {
+                    self.state.query_history.truncate(500);
+                }
+            }
+            if self.state.config.auto_save_log {
+                let _ = st.append_auto_log(&executed_at, &target, sql, summary);
+            }
         }
     }
 
@@ -154,22 +209,27 @@ impl QuQuApp {
                                 "{} 件選択されました ({} msec.)",
                                 rs.row_count, rs.elapsed_ms
                             );
-                            self.state.push_log(sql, msg.clone(), false, Some(rs.elapsed_ms));
+                            let elapsed = rs.elapsed_ms;
+                            self.persist_history_and_log(&sql, &msg, false, Some(elapsed));
+                            self.state.push_log(sql, msg.clone(), false, Some(elapsed));
                             self.state.result = Some(rs);
                             self.state.selected_cell = None;
                             self.state.selection_anchor = None;
                             self.state.grid_editor = None;
+                            self.state.grid_view.reset_for_new_dataset();
                             self.state.bottom_tab = BottomTab::Grid;
                             self.state.status_notice = Some(msg);
                         }
                         QueryOutcome::Affected { rows, elapsed_ms } => {
                             let msg = format!("{rows} 件処理しました ({elapsed_ms} msec.)");
+                            self.persist_history_and_log(&sql, &msg, false, Some(elapsed_ms));
                             self.state.push_log(sql, msg.clone(), false, Some(elapsed_ms));
                             self.state.bottom_tab = BottomTab::Log;
                             self.state.status_notice = Some(msg);
                         }
                         QueryOutcome::Message { text, elapsed_ms } => {
                             let msg = format!("{text} ({elapsed_ms} msec.)");
+                            self.persist_history_and_log(&sql, &msg, false, Some(elapsed_ms));
                             self.state.push_log(sql, msg.clone(), false, Some(elapsed_ms));
                             self.state.bottom_tab = BottomTab::Log;
                             self.state.status_notice = Some(msg);
@@ -309,6 +369,10 @@ impl QuQuApp {
                     table_name,
                     columns,
                 } => {
+                    self.state
+                        .completion
+                        .column_cache
+                        .insert(table_name.to_ascii_lowercase(), columns.clone());
                     self.state.columns = columns;
                     self.state.selected_column_idx = None;
                     // 右クリック「SELECT 文を挿入 (全項目)」の待機中テーブルであればここでエディタへ展開する
@@ -335,6 +399,46 @@ impl QuQuApp {
                     self.state.status_notice =
                         Some(format!("{name} の DDL をエディタへ貼り付けました。"));
                 }
+                DbEvent::IndexesLoaded {
+                    owner: _,
+                    table_name: _,
+                    indexes,
+                } => {
+                    self.state.detail_indexes = indexes;
+                }
+                DbEvent::ConstraintsLoaded {
+                    owner: _,
+                    table_name: _,
+                    is_referencing,
+                    constraints,
+                } => {
+                    if is_referencing {
+                        self.state.detail_r_constraints = constraints;
+                    } else {
+                        self.state.detail_constraints = constraints;
+                    }
+                }
+                DbEvent::TriggersLoaded {
+                    owner: _,
+                    table_name: _,
+                    triggers,
+                } => {
+                    self.state.detail_triggers = triggers;
+                }
+                DbEvent::PrivilegesLoaded {
+                    owner: _,
+                    table_name: _,
+                    privileges,
+                } => {
+                    self.state.detail_privileges = privileges;
+                }
+                DbEvent::DetailDdlLoaded {
+                    owner: _,
+                    name: _,
+                    ddl,
+                } => {
+                    self.state.detail_ddl = ddl;
+                }
                 DbEvent::EditableTableLoaded { table } => {
                     let msg = format!(
                         "テーブル読込: {}.{} ({} 件, {} ms)",
@@ -347,6 +451,7 @@ impl QuQuApp {
                         Some(table.result.elapsed_ms),
                     );
                     self.state.grid_editor = Some(GridEditorState::from_table(table));
+                    self.state.grid_view.reset_for_new_dataset();
                     self.state.bottom_tab = BottomTab::Grid;
                     self.state.status_notice = Some(msg);
                 }
@@ -380,14 +485,66 @@ impl QuQuApp {
                         });
                     }
                 }
+                DbEvent::ExplainPlanLoaded { sql, plan } => {
+                    self.state.explain_plan_text = format!("-- SQL:\n{sql}\n\n{plan}");
+                    self.state.bottom_tab = BottomTab::Explain;
+                    self.state.status_notice = Some("実行計画を取得しました。".to_string());
+                }
+                DbEvent::TableSpecsLoaded { specs, format } => {
+                    if specs.is_empty() {
+                        self.state.status_notice =
+                            Some("出力対象のテーブル定義が見つかりませんでした。".to_string());
+                    } else {
+                        let default_name = format!("table_specs.{}", format.extension());
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter(format.label(), &[format.extension()])
+                            .set_file_name(&default_name)
+                            .save_file()
+                        {
+                            let bytes: Vec<u8> = match format {
+                                SpecExportFormat::ExcelXlsx => export_table_specs_xlsx(&specs),
+                                SpecExportFormat::Markdown => {
+                                    export_table_specs_markdown(&specs).into_bytes()
+                                }
+                                SpecExportFormat::Csv => {
+                                    let mut b = vec![0xEF, 0xBB, 0xBF];
+                                    b.extend_from_slice(export_table_specs_csv(&specs).as_bytes());
+                                    b
+                                }
+                                SpecExportFormat::Html => {
+                                    export_table_specs_html(&specs).into_bytes()
+                                }
+                            };
+                            self.state.status_notice = match fs::write(&path, bytes) {
+                                Ok(()) => Some(format!(
+                                    "テーブル仕様書 ({} 件) を出力しました: {}",
+                                    specs.len(),
+                                    path.display()
+                                )),
+                                Err(e) => Some(format!("仕様書の保存に失敗しました: {e}")),
+                            };
+                        }
+                    }
+                }
+                DbEvent::CompletionColumnsLoaded {
+                    table_name,
+                    columns,
+                } => {
+                    self.state
+                        .completion
+                        .column_cache
+                        .insert(table_name.to_ascii_lowercase(), columns);
+                }
                 DbEvent::Error { context, message } => {
                     if context == "接続エラー" {
                         self.pending_profile = None;
                         self.state.login_dialog.error_msg = Some(message.clone());
                     }
                     self.state.pending_select_insert_table = None;
+                    let err_summary = format!("Error: {message}");
+                    self.persist_history_and_log(&context, &err_summary, true, None);
                     self.state
-                        .push_log(context, format!("Error: {message}"), true, None);
+                        .push_log(context, err_summary, true, None);
                     self.state.bottom_tab = BottomTab::Log;
                     self.state.status_notice = Some("エラーが発生しました（ログ確認）".to_string());
                 }
@@ -414,6 +571,10 @@ impl QuQuApp {
                 }
                 AppAction::Disconnect => {
                     self.worker.send(DbCommand::Disconnect);
+                }
+                AppAction::CancelQuery => {
+                    self.worker.cancel();
+                    self.state.status_notice = Some("クエリ中断を要求しました...".to_string());
                 }
                 AppAction::ExecuteSql { sql, allow_write } => {
                     self.state.busy = true;
@@ -470,6 +631,19 @@ impl QuQuApp {
                         name,
                     });
                 }
+                AppAction::LoadObjectDetail {
+                    owner,
+                    object_type,
+                    name,
+                    tab,
+                } => {
+                    self.worker.send(DbCommand::LoadObjectDetail {
+                        owner,
+                        object_type,
+                        name,
+                        tab,
+                    });
+                }
                 AppAction::InsertFullSelect { owner, table_name } => {
                     self.state.pending_select_insert_table = Some(table_name.clone());
                     self.worker.send(DbCommand::LoadColumns { owner, table_name });
@@ -507,6 +681,49 @@ impl QuQuApp {
                         let _ = storage.save_config(&self.state.config);
                     }
                 }
+                AppAction::SaveFilterHistory => {
+                    if let Some(storage) = &self.state.storage {
+                        let _ = storage.save_filter_history(&self.state.filter_history);
+                    }
+                }
+                AppAction::ExplainPlan { sql } => {
+                    self.state.busy = true;
+                    self.worker.send(DbCommand::ExplainPlan { sql });
+                }
+                AppAction::ExportTableSpecs { targets, format } => {
+                    self.state.busy = true;
+                    self.state.status_notice = Some(format!(
+                        "テーブル仕様書 ({} 件) の定義情報を取得中...",
+                        targets.len()
+                    ));
+                    self.worker.send(DbCommand::LoadTableSpecs { targets, format });
+                }
+                AppAction::LoadCompletionColumns { owner, table_name } => {
+                    self.worker
+                        .send(DbCommand::LoadCompletionColumns { owner, table_name });
+                }
+                AppAction::RefreshSqlLib => {
+                    if let Some(storage) = &self.state.storage {
+                        let dir = storage.sql_lib_dir();
+                        let _ = fs::create_dir_all(&dir);
+                        self.state.sql_lib_nodes = scan_sql_lib_dir(&dir);
+                        self.state.status_notice = Some("SQL ライブラリを再読込しました。".to_string());
+                    }
+                }
+                AppAction::OpenSqlLibDir => {
+                    if let Some(storage) = &self.state.storage {
+                        let dir = storage.sql_lib_dir();
+                        let _ = fs::create_dir_all(&dir);
+                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    }
+                }
+                AppAction::ClearQueryHistory => {
+                    self.state.query_history.clear();
+                    if let Some(storage) = &self.state.storage {
+                        let _ = clear_query_history_sqlite(&storage.query_history_db());
+                    }
+                    self.state.status_notice = Some("SQL 実行履歴をクリアしました。".to_string());
+                }
                 AppAction::ConfirmExitClose => {
                     self.state.allow_force_exit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -526,13 +743,55 @@ impl eframe::App for QuQuApp {
             AppTheme::for_mode(self.last_dark_mode).apply_to_ctx(ctx);
         }
 
-        // 現在のウィンドウサイズを WindowState へ同期し、次回起動時に復元できるようにする
-        if let Some(inner_rect) = ctx.input(|i| i.viewport().inner_rect) {
-            let w = inner_rect.width();
-            let h = inner_rect.height();
-            if w >= 200.0 && h >= 200.0 {
-                self.state.window_state.width = w;
-                self.state.window_state.height = h;
+        // 現在のウィンドウサイズ・座標・最大化状態を WindowState へ同期する
+        let (inner_rect, outer_rect, maximized, minimized, monitor_size) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.inner_rect,
+                vp.outer_rect,
+                vp.maximized.unwrap_or(false),
+                vp.minimized.unwrap_or(false),
+                vp.monitor_size,
+            )
+        });
+
+        // 起動直後にモニタ解像度に対する画面外脱出ガードを 1 回だけ適用する
+        if !self.position_guard_checked {
+            if let Some(ms) = monitor_size {
+                self.position_guard_checked = true;
+                if !maximized
+                    && let Some(orig) = outer_rect
+                    && let Some((sx, sy)) = self
+                        .state
+                        .window_state
+                        .sanitized_position(Some((ms.x, ms.y)))
+                    && ((orig.min.x - sx).abs() > 2.0 || (orig.min.y - sy).abs() > 2.0)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(sx, sy)));
+                }
+            }
+        }
+
+        if !minimized {
+            self.state.window_state.maximized = maximized;
+            if !maximized {
+                if let Some(rect) = inner_rect {
+                    let w = rect.width();
+                    let h = rect.height();
+                    if w >= 200.0 && h >= 200.0 {
+                        self.state.window_state.width = w;
+                        self.state.window_state.height = h;
+                    }
+                }
+                if let Some(rect) = outer_rect
+                    && rect.min.x.is_finite()
+                    && rect.min.y.is_finite()
+                    && (-4000.0..=16000.0).contains(&rect.min.x)
+                    && (-2000.0..=8000.0).contains(&rect.min.y)
+                {
+                    self.state.window_state.x = Some(rect.min.x);
+                    self.state.window_state.y = Some(rect.min.y);
+                }
             }
         }
 
@@ -554,11 +813,12 @@ impl eframe::App for QuQuApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.state.window_title()));
     }
 
-    /// アプリ終了時にウィンドウサイズ・ペイン分割比・設定を保存する。
+    /// アプリ終了時にウィンドウサイズ・ペイン分割比・設定・抽出履歴を保存する。
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(storage) = &self.state.storage {
             let _ = storage.save_window_state(&self.state.window_state);
             let _ = storage.save_config(&self.state.config);
+            let _ = storage.save_filter_history(&self.state.filter_history);
         }
     }
 }
@@ -593,17 +853,106 @@ fn setup_japanese_fonts(ctx: &egui::Context) {
     }
 }
 
+/// SQL 実行履歴データベース（`query_history.sqlite`）を開いてテーブルを初期化する。
+fn open_history_db(path: &Path) -> Result<rusqlite::Connection> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let conn = rusqlite::Connection::open(path)?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS query_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            executed_at TEXT NOT NULL,
+            target TEXT NOT NULL,
+            sql TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            is_error INTEGER NOT NULL,
+            elapsed_ms INTEGER
+        );",
+    )?;
+    Ok(conn)
+}
+
+/// `query_history.sqlite` から最新 500 件の実行履歴を読み込む。
+fn load_query_history_from_sqlite(path: &Path) -> Vec<QueryHistoryEntry> {
+    let Ok(conn) = open_history_db(path) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, executed_at, target, sql, summary, is_error, elapsed_ms \
+         FROM query_history ORDER BY id DESC LIMIT 500",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        let is_err: i64 = row.get(5)?;
+        let elapsed: Option<i64> = row.get(6)?;
+        Ok(QueryHistoryEntry {
+            id: row.get(0)?,
+            executed_at: row.get(1)?,
+            target: row.get(2)?,
+            sql: row.get(3)?,
+            summary: row.get(4)?,
+            is_error: is_err != 0,
+            elapsed_ms: elapsed.map(|v| v.max(0) as u64),
+        })
+    }) else {
+        return Vec::new();
+    };
+    rows.filter_map(std::result::Result::ok).collect()
+}
+
+/// `query_history.sqlite` へ実行履歴を 1 件追記し、割り当てられた ID を返す。
+fn insert_query_history_sqlite(
+    path: &Path,
+    executed_at: &str,
+    target: &str,
+    sql: &str,
+    summary: &str,
+    is_error: bool,
+    elapsed_ms: Option<u64>,
+) -> Result<i64> {
+    let conn = open_history_db(path)?;
+    conn.execute(
+        "INSERT INTO query_history (executed_at, target, sql, summary, is_error, elapsed_ms) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            executed_at,
+            target,
+            sql,
+            summary,
+            if is_error { 1i64 } else { 0i64 },
+            elapsed_ms.map(|v| v as i64),
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// `query_history.sqlite` の全履歴を削除する。
+fn clear_query_history_sqlite(path: &Path) -> Result<()> {
+    let conn = open_history_db(path)?;
+    conn.execute("DELETE FROM query_history", [])?;
+    Ok(())
+}
+
 /// アプリケーション起動エントリポイント（描画バックエンド: `glow`）。
 fn main() -> eframe::Result<()> {
     let initial_ws = StoragePaths::resolve()
         .map(|s| s.load_window_state())
         .unwrap_or_default();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("QuQuSQL")
+        .with_inner_size([initial_ws.width.max(860.0), initial_ws.height.max(560.0)])
+        .with_min_inner_size([860.0, 560.0])
+        .with_maximized(initial_ws.maximized);
+
+    if let Some((x, y)) = initial_ws.sanitized_position(None) {
+        viewport = viewport.with_position([x, y]);
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("QuQuSQL")
-            .with_inner_size([initial_ws.width, initial_ws.height])
-            .with_min_inner_size([860.0, 560.0]),
+        viewport,
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };

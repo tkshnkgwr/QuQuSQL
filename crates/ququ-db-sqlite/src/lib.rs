@@ -8,11 +8,14 @@
 use anyhow::{Context, Result};
 use compact_str::CompactString;
 use ququ_core::{
-    CellValue, ColumnDetail, ColumnMeta, EditableTableData, ObjectType, ParameterizedDml,
-    ResultSet, RowKey, SchemaObject, SqlDialect, quote_identifier,
+    CellValue, ColumnDetail, ColumnMeta, ConstraintDetail, EditableTableData, IndexDetail,
+    ObjectType, ParameterizedDml, PrivilegeDetail, ResultSet, RowKey, SchemaObject, SqlDialect,
+    TriggerDetail, quote_identifier,
 };
 use ququ_db::DbSession;
 use rusqlite::{Connection, types::ValueRef};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// SQLite データベースセッション。
@@ -20,6 +23,7 @@ pub struct SqliteSession {
     conn: Connection,
     target_label: String,
     uncommitted_ops: usize,
+    cancel_flag: Arc<AtomicBool>,
 }
 
 impl SqliteSession {
@@ -41,6 +45,7 @@ impl SqliteSession {
             conn,
             target_label: label,
             uncommitted_ops: 0,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -85,6 +90,9 @@ impl SqliteSession {
 
         let max_rows = if limit == 0 { usize::MAX } else { limit };
         while let Some(row) = rows.next()? {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                anyhow::bail!("ユーザー操作によりクエリ実行がキャンセルされました。");
+            }
             if rs.row_count >= max_rows {
                 // 上限件数に達したため、さらに後続行が存在することを記録して一旦停止する
                 rs.has_more = true;
@@ -113,6 +121,17 @@ impl SqliteSession {
 }
 
 impl DbSession for SqliteSession {
+    fn cancel_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let handle = self.conn.get_interrupt_handle();
+        Some(Arc::new(move || {
+            handle.interrupt();
+        }))
+    }
+
+    fn set_cancel_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.cancel_flag = flag;
+    }
+
     fn execute_query(&mut self, sql: &str, fetch_limit: usize) -> Result<ResultSet> {
         self.run_query_window(sql, 0, fetch_limit)
     }
@@ -218,6 +237,208 @@ impl DbSession for SqliteSession {
         Ok(cols)
     }
 
+    fn list_indexes(&mut self, _owner: &str, table_name: &str) -> Result<Vec<IndexDetail>> {
+        let escaped = table_name.replace('"', "\"\"");
+        let sql = format!("PRAGMA index_list(\"{escaped}\")");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let raw_list: Vec<(String, i64, String)> = stmt
+            .query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut indexes = Vec::with_capacity(raw_list.len());
+        for (idx_name, unique_flag, origin) in raw_list {
+            let esc_idx = idx_name.replace('"', "\"\"");
+            let info_sql = format!("PRAGMA index_info(\"{esc_idx}\")");
+            let mut info_stmt = self.conn.prepare(&info_sql)?;
+            let col_names: Vec<String> = info_stmt
+                .query_map([], |row| row.get::<_, Option<String>>(2))?
+                .filter_map(|r| r.ok().flatten())
+                .collect();
+            let idx_type = match origin.as_str() {
+                "pk" => "PRIMARY KEY",
+                "u" => "UNIQUE CONSTRAINT",
+                _ => "NORMAL",
+            };
+            indexes.push(IndexDetail {
+                name: idx_name,
+                uniqueness: if unique_flag != 0 {
+                    "UNIQUE".to_string()
+                } else {
+                    "NONUNIQUE".to_string()
+                },
+                index_type: idx_type.to_string(),
+                columns: col_names.join(", "),
+                status: "VALID".to_string(),
+            });
+        }
+        Ok(indexes)
+    }
+
+    fn list_constraints(&mut self, owner: &str, table_name: &str) -> Result<Vec<ConstraintDetail>> {
+        let mut result = Vec::new();
+
+        // 1. PRIMARY KEY
+        let cols = self.list_columns(owner, table_name)?;
+        let pk_cols: Vec<String> = cols
+            .iter()
+            .filter(|c| c.is_pk)
+            .map(|c| c.name.clone())
+            .collect();
+        if !pk_cols.is_empty() {
+            result.push(ConstraintDetail {
+                name: format!("PK_{table_name}"),
+                constraint_type: "PRIMARY KEY".to_string(),
+                columns: pk_cols.join(", "),
+                detail: String::new(),
+                status: "ENABLED".to_string(),
+            });
+        }
+
+        // 2. UNIQUE インデックス由来制約
+        for idx in self.list_indexes(owner, table_name)? {
+            if idx.uniqueness == "UNIQUE" && idx.index_type != "PRIMARY KEY" {
+                result.push(ConstraintDetail {
+                    name: idx.name,
+                    constraint_type: "UNIQUE".to_string(),
+                    columns: idx.columns,
+                    detail: String::new(),
+                    status: "ENABLED".to_string(),
+                });
+            }
+        }
+
+        // 3. FOREIGN KEY (`PRAGMA foreign_key_list`)
+        let escaped = table_name.replace('"', "\"\"");
+        let fk_sql = format!("PRAGMA foreign_key_list(\"{escaped}\")");
+        let mut stmt = self.conn.prepare(&fk_sql)?;
+        let mut fk_groups: std::collections::BTreeMap<
+            i64,
+            (String, Vec<String>, Vec<String>, String, String),
+        > = std::collections::BTreeMap::new();
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        for r in rows {
+            let (id, ref_table, from_col, to_col, on_update, on_delete) = r?;
+            let entry = fk_groups
+                .entry(id)
+                .or_insert_with(|| (ref_table, Vec::new(), Vec::new(), on_update, on_delete));
+            entry.1.push(from_col);
+            if let Some(tc) = to_col {
+                entry.2.push(tc);
+            }
+        }
+        for (id, (ref_table, from_cols, to_cols, on_update, on_delete)) in fk_groups {
+            let ref_desc = if to_cols.is_empty() {
+                format!("REFERENCES {ref_table}")
+            } else {
+                format!(
+                    "REFERENCES {ref_table}({}) [ON UPDATE {on_update}, ON DELETE {on_delete}]",
+                    to_cols.join(", ")
+                )
+            };
+            result.push(ConstraintDetail {
+                name: format!("FK_{table_name}_{id}"),
+                constraint_type: "FOREIGN KEY".to_string(),
+                columns: from_cols.join(", "),
+                detail: ref_desc,
+                status: "ENABLED".to_string(),
+            });
+        }
+
+        Ok(result)
+    }
+
+    fn list_referencing_constraints(
+        &mut self,
+        owner: &str,
+        table_name: &str,
+    ) -> Result<Vec<ConstraintDetail>> {
+        let tables = self.list_objects(owner, &ObjectType::Table)?;
+        let mut refs = Vec::new();
+        for tbl in tables {
+            let escaped = tbl.name.replace('"', "\"\"");
+            let fk_sql = format!("PRAGMA foreign_key_list(\"{escaped}\")");
+            let mut stmt = self.conn.prepare(&fk_sql)?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for r in rows {
+                let (id, target_tbl, from_col, to_col) = r?;
+                if target_tbl.eq_ignore_ascii_case(table_name) {
+                    refs.push(ConstraintDetail {
+                        name: format!("FK_{}_{id}", tbl.name),
+                        constraint_type: "FOREIGN KEY".to_string(),
+                        columns: format!("{}.{}", tbl.name, from_col),
+                        detail: format!(
+                            "-> {}.{}",
+                            table_name,
+                            to_col.unwrap_or_else(|| "(PK)".to_string())
+                        ),
+                        status: "ENABLED".to_string(),
+                    });
+                }
+            }
+        }
+        Ok(refs)
+    }
+
+    fn list_triggers(&mut self, _owner: &str, table_name: &str) -> Result<Vec<TriggerDetail>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'trigger' AND lower(tbl_name) = lower(?1) ORDER BY name",
+        )?;
+        let rows = stmt.query_map([table_name], |row| {
+            let name: String = row.get(0)?;
+            let sql: String = row.get(1)?;
+            let upper = sql.to_ascii_uppercase();
+            let timing = if upper.contains("BEFORE") {
+                "BEFORE"
+            } else if upper.contains("INSTEAD OF") {
+                "INSTEAD OF"
+            } else {
+                "AFTER"
+            };
+            let event = if upper.contains("INSERT") {
+                "INSERT"
+            } else if upper.contains("UPDATE") {
+                "UPDATE"
+            } else if upper.contains("DELETE") {
+                "DELETE"
+            } else {
+                "UNKNOWN"
+            };
+            Ok(TriggerDetail {
+                name,
+                trigger_type: timing.to_string(),
+                triggering_event: event.to_string(),
+                status: "ENABLED".to_string(),
+            })
+        })?;
+        let mut triggers = Vec::new();
+        for r in rows {
+            triggers.push(r?);
+        }
+        Ok(triggers)
+    }
+
+    fn list_privileges(&mut self, _owner: &str, _table_name: &str) -> Result<Vec<PrivilegeDetail>> {
+        // SQLite はオブジェクト単位の GRANT/REVOKE 権限を持たない
+        Ok(Vec::new())
+    }
+
     fn get_ddl(&mut self, _owner: &str, _object_type: &ObjectType, name: &str) -> Result<String> {
         let sql: Option<String> = self
             .conn
@@ -228,6 +449,30 @@ impl DbSession for SqliteSession {
             )
             .ok();
         Ok(sql.unwrap_or_else(|| format!("-- DDL が見つかりません: {name}")))
+    }
+
+    fn explain_plan(&mut self, sql: &str) -> Result<String> {
+        let explain_sql = format!("EXPLAIN QUERY PLAN {}", sql.trim().trim_end_matches(';'));
+        let mut stmt = self.conn.prepare(&explain_sql)?;
+        let rows: Vec<(i64, i64, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(3)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        // parent 関係を辿ってツリー深さを計算し、インデントテキストを組み立てる
+        let parent_map: std::collections::HashMap<i64, i64> =
+            rows.iter().map(|&(id, parent, _)| (id, parent)).collect();
+        let mut out = String::from("QUERY PLAN (SQLite EXPLAIN QUERY PLAN)\n");
+        for (id, parent, detail) in &rows {
+            let mut depth = 0usize;
+            let mut cur = *parent;
+            while cur != 0 && depth < 16 {
+                depth += 1;
+                cur = parent_map.get(&cur).copied().unwrap_or(0);
+            }
+            let indent = "  ".repeat(depth);
+            out.push_str(&format!("{indent}|-- [{id}] {detail}\n"));
+        }
+        Ok(out)
     }
 
     fn load_table_for_edit(
@@ -628,5 +873,49 @@ mod tests {
             .execute_query("SELECT name FROM items WHERE id = 1", 10)
             .unwrap();
         assert_eq!(intact.get(0, 0), Some(&CellValue::Text("Apple".into())));
+    }
+
+    #[test]
+    fn loads_indexes_constraints_r_constraints_triggers_and_supports_cancel() {
+        let mut sess = SqliteSession::open(":memory:").unwrap();
+        sess.execute_ddl(
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE);
+             CREATE INDEX idx_parent_code ON parent(code);
+             CREATE TABLE child (
+                 id INTEGER PRIMARY KEY,
+                 parent_id INTEGER REFERENCES parent(id) ON DELETE CASCADE
+             );
+             CREATE TRIGGER trg_child_ins AFTER INSERT ON child BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+
+        let idxs = sess.list_indexes("main", "parent").unwrap();
+        assert!(idxs.iter().any(|i| i.name == "idx_parent_code" && i.columns == "code"));
+
+        let cons = sess.list_constraints("main", "child").unwrap();
+        assert!(cons.iter().any(|c| c.constraint_type == "PRIMARY KEY"));
+        assert!(cons.iter().any(|c| c.constraint_type == "FOREIGN KEY" && c.columns == "parent_id"));
+
+        let rcons = sess.list_referencing_constraints("main", "parent").unwrap();
+        assert_eq!(rcons.len(), 1);
+        assert!(rcons[0].columns.contains("child.parent_id"));
+
+        let trgs = sess.list_triggers("main", "child").unwrap();
+        assert_eq!(trgs.len(), 1);
+        assert_eq!(trgs[0].name, "trg_child_ins");
+        assert_eq!(trgs[0].trigger_type, "AFTER");
+        assert_eq!(trgs[0].triggering_event, "INSERT");
+
+        let plan = sess
+            .explain_plan("SELECT * FROM child WHERE parent_id = 1")
+            .unwrap();
+        assert!(plan.contains("QUERY PLAN"));
+        assert!(plan.contains("child"));
+
+        // キャンセルフラグによるフェッチ中断確認
+        let flag = Arc::new(AtomicBool::new(true));
+        sess.set_cancel_flag(flag);
+        sess.execute_dml("INSERT INTO parent VALUES (1, 'A')").unwrap();
+        assert!(sess.execute_query("SELECT * FROM parent", 100).is_err());
     }
 }

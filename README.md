@@ -6,7 +6,7 @@
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg)](https://www.rust-lang.org)
-[![Version](https://img.shields.io/badge/version-v0.0.6--alpha-brightgreen.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-v0.0.7--alpha-brightgreen.svg)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://github.com/tkshnkgwr/QuQuSQL)
 
 </div>
@@ -22,7 +22,7 @@
 * **開発体制**:
   Rust による設計・実装は、AI（Gemini）と協働しながら進めています。
 * **現在のステータス**:
-  現在はアルファ版（`v0.0.6-alpha`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）および Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）が実装済みです。
+  現在はアルファ版（`v0.0.7-alpha`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、および Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）が実装済みです。
 * **Pure Rust & 安全第一**:
   Oracle Instant Client を必要としない Pure Rust 接続（`oracle-rs`）と SQLite（`rusqlite` bundled）を採用し、パスワード非保存・手動トランザクション徹底・本番環境ガードを標準で備えています。
 
@@ -118,14 +118,26 @@ graph TD
 
 ### インストール (`cargo install`)
 
-ビルド済みバイナリを `%USERPROFILE%\.cargo\bin` にインストールします。
+ビルド済みバイナリ（`ququ-app.exe`）を `%USERPROFILE%\.cargo\bin` にインストールします。インストール後はどのディレクトリからでも `ququ-app` コマンドで起動できます。
 
 ```powershell
 # ローカルリポジトリからインストール
 cargo install --path crates/ququ-app
 
-# GitHub から直接インストール
+# GitHub (最新 main) から直接インストール
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app
+
+# バージョンタグを指定してインストール（例: v0.0.7-alpha）
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.0.7-alpha ququ-app
+
+# 既存インストールを最新版へ上書き更新
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app --force
+
+# 起動
+ququ-app
+
+# アンインストール
+cargo uninstall ququ-app
 ```
 
 ### ローカルビルド・起動

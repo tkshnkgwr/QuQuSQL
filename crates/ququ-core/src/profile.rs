@@ -305,6 +305,8 @@ pub struct AppConfig {
     pub confirm_where_less_dml: bool,
     /// 接続一覧で本番環境セクションをデフォルトで折りたたむか
     pub collapse_production_connections: bool,
+    /// SQL 実行ログを日別ファイルへ自動追記保存するか
+    pub auto_save_log: bool,
 }
 
 impl Default for AppConfig {
@@ -319,11 +321,12 @@ impl Default for AppConfig {
             tns_admin_path: String::new(),
             confirm_where_less_dml: true,
             collapse_production_connections: true,
+            auto_save_log: false,
         }
     }
 }
 
-/// ウィンドウサイズと各スプリットペインの分割比率。
+/// ウィンドウサイズ・座標・最大化状態と各スプリットペインの分割比率。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowState {
@@ -331,6 +334,12 @@ pub struct WindowState {
     pub width: f32,
     /// ウィンドウ高さ
     pub height: f32,
+    /// ウィンドウ左上 X 座標（未保存時は `None`）
+    pub x: Option<f32>,
+    /// ウィンドウ左上 Y 座標（未保存時は `None`）
+    pub y: Option<f32>,
+    /// 最大化状態か
+    pub maximized: bool,
     /// 左右スプリット比率（左ペインの幅割合）
     pub left_panel_ratio: f32,
     /// 左エリア上下スプリット比率（エディタ高さ割合）
@@ -346,11 +355,111 @@ impl Default for WindowState {
         Self {
             width: 1280.0,
             height: 820.0,
+            x: None,
+            y: None,
+            maximized: false,
             left_panel_ratio: 0.68,
             left_split_ratio: 0.56,
             right_split_ratio: 0.55,
             show_browser: true,
         }
+    }
+}
+
+impl WindowState {
+    /// マルチモニタ構成変更などでウィンドウが画面外へ迷子にならないよう座標を検証・補正する。
+    ///
+    /// - 極端に大きい負座標（Windows 最小化時の `-32000` 等）や非有限値は破棄して `None` を返す。
+    /// - モニタ解像度が判明している場合は画面内に少なくとも 120×80 px 以上収まるようクランプする。
+    pub fn sanitized_position(&self, monitor_size: Option<(f32, f32)>) -> Option<(f32, f32)> {
+        let (x, y) = (self.x?, self.y?);
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        // Windows 最小化時の退避座標（-32000 など）や異常値を除外する
+        if !(-4000.0..=16000.0).contains(&x) || !(-2000.0..=8000.0).contains(&y) {
+            return None;
+        }
+        if let Some((mw, mh)) = monitor_size
+            && mw >= 320.0
+            && mh >= 240.0
+        {
+            let w = self.width.max(320.0);
+            let min_visible_x = 120.0_f32.min(w);
+            // タイトルバーが完全に画面外へ消えないよう Y は 0 以上に制限
+            let clamped_x = x.clamp(-(w - min_visible_x), (mw - min_visible_x).max(0.0));
+            let clamped_y = y.clamp(0.0, (mh - 80.0).max(0.0));
+            return Some((clamped_x, clamped_y));
+        }
+        Some((x, y.max(0.0)))
+    }
+}
+
+/// テーブル直接編集グリッドの `WHERE` / `ORDER BY` 抽出条件履歴（テーブルキーごとに保持）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterHistory {
+    /// テーブルキー（`OWNER.TABLE` 小文字正規化）ごとの `WHERE` 句履歴（先頭が最新）
+    pub where_by_table: std::collections::BTreeMap<String, Vec<String>>,
+    /// テーブルキー（`OWNER.TABLE` 小文字正規化）ごとの `ORDER BY` 句履歴（先頭が最新）
+    pub order_by_table: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl FilterHistory {
+    /// 1 テーブルあたり保持する履歴の最大件数。
+    pub const MAX_PER_TABLE: usize = 20;
+
+    /// `owner` と `table_name` から履歴マップ用の正規化キーを生成する。
+    pub fn table_key(owner: &str, table_name: &str) -> String {
+        if owner.trim().is_empty() {
+            table_name.trim().to_ascii_lowercase()
+        } else {
+            format!(
+                "{}.{}",
+                owner.trim().to_ascii_lowercase(),
+                table_name.trim().to_ascii_lowercase()
+            )
+        }
+    }
+
+    /// 指定テーブルの `WHERE` 句および `ORDER BY` 句を履歴の先頭へ記録する（空文字は無視・重複は先頭へ移動）。
+    pub fn record(&mut self, owner: &str, table_name: &str, where_clause: &str, order_by: &str) {
+        let key = Self::table_key(owner, table_name);
+        let w = where_clause.trim();
+        if !w.is_empty() {
+            push_unique_history(self.where_by_table.entry(key.clone()).or_default(), w);
+        }
+        let o = order_by.trim();
+        if !o.is_empty() {
+            push_unique_history(self.order_by_table.entry(key).or_default(), o);
+        }
+    }
+
+    /// 指定テーブルの `WHERE` 句履歴スライスを返す。
+    pub fn where_entries(&self, owner: &str, table_name: &str) -> &[String] {
+        let key = Self::table_key(owner, table_name);
+        self.where_by_table
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// 指定テーブルの `ORDER BY` 句履歴スライスを返す。
+    pub fn order_entries(&self, owner: &str, table_name: &str) -> &[String] {
+        let key = Self::table_key(owner, table_name);
+        self.order_by_table
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+}
+
+/// 履歴配列の先頭へ重複排除しながら追加し、最大件数で打ち切る補助関数。
+fn push_unique_history(list: &mut Vec<String>, item: &str) {
+    list.retain(|existing| existing != item);
+    list.insert(0, item.to_string());
+    if list.len() > FilterHistory::MAX_PER_TABLE {
+        list.truncate(FilterHistory::MAX_PER_TABLE);
     }
 }
 
@@ -386,6 +495,44 @@ impl StoragePaths {
     /// `window_state.json` のパスを返す。
     pub fn window_state_file(&self) -> PathBuf {
         self.cache_dir.join("window_state.json")
+    }
+
+    /// `filter_history.json` のパスを返す。
+    pub fn filter_history_file(&self) -> PathBuf {
+        self.cache_dir.join("filter_history.json")
+    }
+
+    /// SQL 実行履歴 SQLite データベース（`query_history.sqlite`）のパスを返す。
+    pub fn query_history_db(&self) -> PathBuf {
+        self.cache_dir.join("query_history.sqlite")
+    }
+
+    /// SQL ライブラリディレクトリ（`%APPDATA%\QuQuSQL\sql_lib`）のパスを返す。
+    pub fn sql_lib_dir(&self) -> PathBuf {
+        self.config_dir.join("sql_lib")
+    }
+
+    /// 自動ログ保存用ディレクトリ（`%LOCALAPPDATA%\QuQuSQL\logs`）のパスを返す。
+    pub fn log_dir(&self) -> PathBuf {
+        self.cache_dir.join("logs")
+    }
+
+    /// 実行ログを日別ファイル（`ququsql_YYYYMMDD.log`）へ追記する。
+    pub fn append_auto_log(&self, timestamp: &str, target: &str, sql: &str, summary: &str) -> std::io::Result<()> {
+        let dir = self.log_dir();
+        fs::create_dir_all(&dir)?;
+        let date_tag = chrono::Local::now().format("%Y%m%d").to_string();
+        let path = dir.join(format!("ququsql_{date_tag}.log"));
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+        writeln!(file, "-- {timestamp} [{target}]")?;
+        writeln!(file, "{sql}")?;
+        writeln!(file, "{summary}")?;
+        writeln!(
+            file,
+            "------------------------------------------------------------"
+        )?;
+        Ok(())
     }
 
     /// `config.toml` を読み込む（存在しない・不正な場合はデフォルト値）。
@@ -435,6 +582,99 @@ impl StoragePaths {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         fs::write(self.window_state_file(), content)
     }
+
+    /// `filter_history.json` を読み込む。
+    pub fn load_filter_history(&self) -> FilterHistory {
+        fs::read_to_string(self.filter_history_file())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// `filter_history.json` へ抽出条件履歴を保存する。
+    pub fn save_filter_history(&self, history: &FilterHistory) -> std::io::Result<()> {
+        fs::create_dir_all(&self.cache_dir)?;
+        let content = serde_json::to_string_pretty(history)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        fs::write(self.filter_history_file(), content)
+    }
+}
+
+/// 永続化された SQL 実行履歴 1 件分のエントリ。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryHistoryEntry {
+    /// 一意 ID
+    pub id: i64,
+    /// 実行日時（`YYYY/MM/DD HH:MM:SS`）
+    pub executed_at: String,
+    /// 接続先ターゲット表示名
+    pub target: String,
+    /// 実行した SQL 文
+    pub sql: String,
+    /// 実行結果サマリ
+    pub summary: String,
+    /// エラーだったかどうか
+    pub is_error: bool,
+    /// 実行時間（ミリ秒）
+    pub elapsed_ms: Option<u64>,
+}
+
+/// SQL ライブラリディレクトリ内のツリーノード。
+#[derive(Debug, Clone)]
+pub enum SqlLibNode {
+    /// サブディレクトリ
+    Dir {
+        /// ディレクトリ名
+        name: String,
+        /// フルパス
+        path: PathBuf,
+        /// 子要素一覧
+        children: Vec<SqlLibNode>,
+    },
+    /// SQL ファイル
+    File {
+        /// ファイル名
+        name: String,
+        /// フルパス
+        path: PathBuf,
+    },
+}
+
+/// 指定ディレクトリ配下の `.sql` / `.txt` ファイルを再帰的に走査してツリーを構築する。
+pub fn scan_sql_lib_dir(root: &Path) -> Vec<SqlLibNode> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            let children = scan_sql_lib_dir(&path);
+            dirs.push(SqlLibNode::Dir {
+                name,
+                path,
+                children,
+            });
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sql") || ext.eq_ignore_ascii_case("txt"))
+        {
+            files.push(SqlLibNode::File { name, path });
+        }
+    }
+    dirs.sort_by(|a, b| match (a, b) {
+        (SqlLibNode::Dir { name: na, .. }, SqlLibNode::Dir { name: nb, .. }) => na.cmp(nb),
+        _ => std::cmp::Ordering::Equal,
+    });
+    files.sort_by(|a, b| match (a, b) {
+        (SqlLibNode::File { name: na, .. }, SqlLibNode::File { name: nb, .. }) => na.cmp(nb),
+        _ => std::cmp::Ordering::Equal,
+    });
+    dirs.extend(files);
+    dirs
 }
 
 #[cfg(test)]
@@ -478,5 +718,39 @@ mod tests {
         let mut sqlite = ConnectionProfile::new_template(EnvironmentTier::Local, DbType::Sqlite);
         sqlite.file_path = "C:/work/test.db".to_string();
         assert_eq!(sqlite.display_target(), "test.db");
+    }
+
+    #[test]
+    fn sanitizes_offscreen_window_positions() {
+        let mut ws = WindowState {
+            width: 1000.0,
+            height: 700.0,
+            x: Some(-32000.0),
+            y: Some(-32000.0),
+            ..Default::default()
+        };
+        assert_eq!(ws.sanitized_position(Some((1920.0, 1080.0))), None);
+
+        ws.x = Some(2500.0);
+        ws.y = Some(1200.0);
+        let pos = ws.sanitized_position(Some((1920.0, 1080.0))).unwrap();
+        assert!(pos.0 <= 1800.0);
+        assert!(pos.1 <= 1000.0);
+    }
+
+    #[test]
+    fn filter_history_deduplicates_and_caps_entries() {
+        let mut hist = FilterHistory::default();
+        hist.record("MAIN", "USERS", "id > 10", "id DESC");
+        hist.record("main", "users", "id > 20", "id DESC");
+        hist.record("main", "users", "id > 10", "");
+        assert_eq!(
+            hist.where_entries("main", "users"),
+            &["id > 10".to_string(), "id > 20".to_string()]
+        );
+        assert_eq!(
+            hist.order_entries("main", "users"),
+            &["id DESC".to_string()]
+        );
     }
 }

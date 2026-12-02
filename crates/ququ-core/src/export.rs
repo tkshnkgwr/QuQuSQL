@@ -298,6 +298,266 @@ fn quote_sql_string(s: &str) -> String {
     out
 }
 
+/// ファイルエクスポート時の出力文字コード。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportEncoding {
+    /// UTF-8（BOM なし）
+    #[default]
+    Utf8,
+    /// UTF-8（BOM 付き：Excel での文字化け防止に推奨）
+    Utf8Bom,
+    /// Shift_JIS (CP932)
+    ShiftJis,
+    /// EUC-JP
+    EucJp,
+    /// UTF-16 LE（BOM 付き）
+    Utf16LeBom,
+}
+
+impl ExportEncoding {
+    /// UI 表示用ラベルを返す。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 (BOM付き / Excel向け)",
+            Self::ShiftJis => "Shift_JIS (CP932)",
+            Self::EucJp => "EUC-JP",
+            Self::Utf16LeBom => "UTF-16 LE (BOM付き)",
+        }
+    }
+}
+
+/// 区切り文字・囲み文字・文字コード・改行コードを指定するエクスポート設定。
+#[derive(Debug, Clone)]
+pub struct ExportOptions {
+    /// 列区切り文字（CSV は `,`、TSV は `\t`）
+    pub delimiter: char,
+    /// 囲み文字（`Some('"')` / `Some('\'')` / `None`）
+    pub quote_char: Option<char>,
+    /// すべての非 NULL フィールドを強制的に囲むか
+    pub quote_all: bool,
+    /// 先頭行にヘッダ（カラム名）を出力するか
+    pub include_header: bool,
+    /// 出力文字コード
+    pub encoding: ExportEncoding,
+    /// 改行コード（`\r\n` または `\n`）
+    pub line_ending: String,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            delimiter: ',',
+            quote_char: Some('"'),
+            quote_all: false,
+            include_header: true,
+            encoding: ExportEncoding::Utf8Bom,
+            line_ending: "\r\n".to_string(),
+        }
+    }
+}
+
+/// 文字列を指定文字コードのバイト列へエンコードする。
+pub fn encode_export_bytes(text: &str, encoding: ExportEncoding) -> Vec<u8> {
+    match encoding {
+        ExportEncoding::Utf8 => text.as_bytes().to_vec(),
+        ExportEncoding::Utf8Bom => {
+            let mut out = Vec::with_capacity(3 + text.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        ExportEncoding::ShiftJis => {
+            let (cow, _, _) = encoding_rs::SHIFT_JIS.encode(text);
+            cow.into_owned()
+        }
+        ExportEncoding::EucJp => {
+            let (cow, _, _) = encoding_rs::EUC_JP.encode(text);
+            cow.into_owned()
+        }
+        ExportEncoding::Utf16LeBom => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+    }
+}
+
+/// 任意の区切り文字・囲み文字・改行コード指定で CSV / TSV 等を生成する。
+pub fn export_delimited_with_options<'a, R>(
+    columns: &[ColumnMeta],
+    rows: R,
+    opts: &ExportOptions,
+) -> String
+where
+    R: IntoIterator<Item = Vec<&'a CellValue>>,
+{
+    let mut out = String::new();
+    let eol = if opts.line_ending.is_empty() {
+        "\n"
+    } else {
+        opts.line_ending.as_str()
+    };
+
+    let push_field = |buf: &mut String, s: &str, is_null: bool| {
+        if is_null {
+            return;
+        }
+        match opts.quote_char {
+            Some(q) => {
+                let needs_quote = opts.quote_all
+                    || s.contains(opts.delimiter)
+                    || s.contains(q)
+                    || s.contains('\n')
+                    || s.contains('\r');
+                if needs_quote {
+                    buf.push(q);
+                    for ch in s.chars() {
+                        if ch == q {
+                            buf.push(q);
+                        }
+                        buf.push(ch);
+                    }
+                    buf.push(q);
+                } else {
+                    buf.push_str(s);
+                }
+            }
+            None => buf.push_str(s),
+        }
+    };
+
+    if opts.include_header {
+        for (idx, col) in columns.iter().enumerate() {
+            if idx > 0 {
+                out.push(opts.delimiter);
+            }
+            push_field(&mut out, col.name.as_str(), false);
+        }
+        out.push_str(eol);
+    }
+
+    for row in rows {
+        for (idx, cell) in row.into_iter().enumerate() {
+            if idx > 0 {
+                out.push(opts.delimiter);
+            }
+            if matches!(cell, CellValue::Null) {
+                push_field(&mut out, "", true);
+            } else {
+                let s = cell.display_str();
+                push_field(&mut out, &s, false);
+            }
+        }
+        out.push_str(eol);
+    }
+    out
+}
+
+/// 選択セル値一覧から SQL の `IN (...)` 句を生成する（NULL は除外、重複は除去）。
+pub fn export_in_clause<'a, I>(values: I, dialect: SqlDialect) -> String
+where
+    I: IntoIterator<Item = &'a CellValue>,
+{
+    let mut seen = std::collections::HashSet::new();
+    let mut literals = Vec::new();
+    for val in values {
+        if val.is_null() {
+            continue;
+        }
+        let lit = format_sql_literal(val, dialect);
+        if seen.insert(lit.clone()) {
+            literals.push(lit);
+        }
+    }
+    format!("IN ({})", literals.join(", "))
+}
+
+/// カラム定義と行データから JSON 配列文字列（整形済み）を生成する。
+pub fn export_json<'a, R>(columns: &[ColumnMeta], rows: R) -> String
+where
+    R: IntoIterator<Item = Vec<&'a CellValue>>,
+{
+    let mut arr = Vec::new();
+    for row in rows {
+        let mut obj = serde_json::Map::new();
+        for (idx, cell) in row.into_iter().enumerate() {
+            let key = columns
+                .get(idx)
+                .map(|c| c.name.to_string())
+                .unwrap_or_else(|| format!("col_{idx}"));
+            let json_val = match cell {
+                CellValue::Null => serde_json::Value::Null,
+                CellValue::Bool(b) => serde_json::Value::Bool(*b),
+                CellValue::Int(i) => serde_json::Value::from(*i),
+                CellValue::Float(f) => serde_json::Number::from_f64(*f)
+                    .map(serde_json::Value::Number)
+                    .unwrap_or(serde_json::Value::Null),
+                CellValue::Decimal(s) => {
+                    if let Ok(i) = s.trim().parse::<i64>() {
+                        serde_json::Value::from(i)
+                    } else {
+                        serde_json::Value::String(s.to_string())
+                    }
+                }
+                CellValue::Text(s) | CellValue::DateTime(s) => {
+                    serde_json::Value::String(s.to_string())
+                }
+                CellValue::Bytes(_) => serde_json::Value::String(cell.display_str().into_owned()),
+            };
+            obj.insert(key, json_val);
+        }
+        arr.push(serde_json::Value::Object(obj));
+    }
+    serde_json::to_string_pretty(&arr).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// カラム定義と行データから GitHub Flavored Markdown テーブル文字列を生成する。
+pub fn export_markdown<'a, R>(columns: &[ColumnMeta], rows: R) -> String
+where
+    R: IntoIterator<Item = Vec<&'a CellValue>>,
+{
+    if columns.is_empty() {
+        return String::new();
+    }
+    let escape_md = |s: &str| -> String {
+        s.replace('|', "\\|")
+            .replace("\r\n", "<br>")
+            .replace('\n', "<br>")
+            .replace('\r', "<br>")
+    };
+
+    let mut out = String::new();
+    out.push('|');
+    for col in columns {
+        let _ = write!(out, " {} |", escape_md(col.name.as_str()));
+    }
+    out.push('\n');
+
+    out.push('|');
+    for _ in columns {
+        out.push_str(" --- |");
+    }
+    out.push('\n');
+
+    for row in rows {
+        out.push('|');
+        for cell in row {
+            let text = if cell.is_null() {
+                String::new()
+            } else {
+                escape_md(&cell.display_str())
+            };
+            let _ = write!(out, " {text} |");
+        }
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +607,49 @@ mod tests {
             sql,
             "INSERT INTO USERS (ID, NOTE) VALUES (1, 'O''Reilly, Inc.');\nINSERT INTO USERS (ID, NOTE) VALUES (2, NULL);\n"
         );
+    }
+
+    #[test]
+    fn exports_in_clause_json_markdown_and_custom_delimited() {
+        let cols = vec![
+            ColumnMeta {
+                name: "ID".into(),
+                data_type: "INTEGER".into(),
+                nullable: false,
+            },
+            ColumnMeta {
+                name: "NAME".into(),
+                data_type: "TEXT".into(),
+                nullable: true,
+            },
+        ];
+        let r1 = [CellValue::Int(1), CellValue::Text("A|B".into())];
+        let r2 = [CellValue::Int(1), CellValue::Null];
+        let r3 = [CellValue::Int(2), CellValue::Text("C".into())];
+
+        let in_clause = export_in_clause([&r1[0], &r2[0], &r3[0], &CellValue::Null], SqlDialect::Sqlite);
+        assert_eq!(in_clause, "IN (1, 2)");
+
+        let json = export_json(&cols, [r1.iter().collect(), r2.iter().collect()]);
+        assert!(json.contains("\"ID\": 1"));
+        assert!(json.contains("\"NAME\": null"));
+
+        let md = export_markdown(&cols, [r1.iter().collect(), r2.iter().collect()]);
+        assert!(md.contains("| ID | NAME |"));
+        assert!(md.contains("| 1 | A\\|B |"));
+        assert!(md.contains("| 1 |  |"));
+
+        let opts = ExportOptions {
+            delimiter: ';',
+            quote_char: Some('\''),
+            quote_all: true,
+            include_header: true,
+            encoding: ExportEncoding::Utf8Bom,
+            line_ending: "\n".to_string(),
+        };
+        let custom = export_delimited_with_options(&cols, [r3.iter().collect()], &opts);
+        assert_eq!(custom, "'ID';'NAME'\n'2';'C'\n");
+        let bytes = encode_export_bytes("AB", ExportEncoding::Utf8Bom);
+        assert_eq!(bytes, vec![0xEF, 0xBB, 0xBF, b'A', b'B']);
     }
 }
