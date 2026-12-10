@@ -23,24 +23,24 @@ Inheriting the strengths of the reference screen (OSqlEdit)—**"minimal eye mov
 +---------------------------------------------------------+ type   [TABLE           ▼]  |
 |    |0        10        20        30        40        50 | filter [____________▼][clr] |
 |  1 |select * from dual;                                 +-----------------------------+
-|  2 |                                                    | TABLE_NAME       | COMMENTS |
-|  3 |                                                    | > USERS          | Users    |
-|  4 |                                                    | ROLES            | Roles    |
-|    |         [Top-Left Pane: SQL Editor]                | ORDERS           | Orders   |
-|    |         (Line No, Ruler, Invisibles, Completion)   | PRODUCTS         | Products |
-|    |                                                    | ... (Virtual Scroll)        |
+| 2   |                                          | TABLE_NAME           | COMMENTS |
+| :-- | :--------------------------------------- | :------------------- | :------- |
+| 4   |                                          | ROLES                | Roles    |
+|     | [Top-Left Pane: SQL Editor]              | ORDERS               | Orders   |
+|     | (Line No, Ruler, Invisibles, Completion) | PRODUCTS             | Products |
+|     |                                          | ... (Virtual Scroll) |          |
 +======================(Horizontal Splitter)==============+=====(Horizontal Splitter)===+
 | [Log / Explain] [Result Grid (1 row)] [DBMS_OUTPUT]     | [Column][Index][Const...▶]  |
 +---------------------------------------------------------+ filter [____________▼][clr] |
 | -- 2026/11/26 18:09:51                                  +-----------------------------+
-| select * from dual                                      | column name | type  |n|cmt  |
-| 1 row selected (77 msec.)                               | USER_ID     | VARC..|N|ID   |
-|                                                         | USER_NAME   | VARC..|N|Name |
-| select * from dual                                      | EMAIL       | VARC..|Y|Mail |
-| ---------------- Explain Plan ----------------          | CREATED_AT  | DATE  |N|Crtd |
-| SELECT STATEMENT   Cost = 2                             | ...                         |
-|   TABLE ACCESS FULL DUAL                                |                             |
-|       [Bottom-Left Pane: Results / Log / Plan / Grid]   |   [Bottom-Right: Details]   |
+| select * from dual                              | column name             | type   | n   | cmt  |
+| :---------------------------------------------- | :---------------------- | :----- | :-- | :--- |
+|                                                 | USER_NAME               | VARC.. | N   | Name |
+| select * from dual                              | EMAIL                   | VARC.. | Y   | Mail |
+| ---------------- Explain Plan ----------------  | CREATED_AT              | DATE   | N   | Crtd |
+| SELECT STATEMENT   Cost = 2                     | ...                     |        |     |      |
+| TABLE ACCESS FULL DUAL                          |                         |        |     |      |
+| [Bottom-Left Pane: Results / Log / Plan / Grid] | [Bottom-Right: Details] |        |     |      |
 +---------------------------------------------------------+-----------------------------+
 | SJIS, CRLF(\r\n) | User@DBNAME | Tx: Clean | Ln 1, Col 16 | Sel: 1 cell               |
 +---------------------------------------------------------------------------------------+
@@ -149,32 +149,32 @@ Displays fixed segments from left to right:
 
 ## 4. Visual Feedback During OSqlGrid Editing
 
-| State | Background Color (Light Theme Guide) | Description |
-| :--- | :--- | :--- |
-| Normal cell | White / alternating ultra-light gray | Unmodified data fetched from DB |
-| `NULL` value | Light gray italic `<NULL>` | Clearly distinguished from empty string `""` |
-| Modified cell | Pale yellow (`#FFF8C5`) | Locally modified (not yet Applied) |
-| Newly added row | Pale green (`#E6FFEC`) | Pending `INSERT` row (not yet Applied) |
-| Marked for deletion | Pale red (`#FFEBE9`) + strikethrough | Pending `DELETE` row (not yet Applied) |
-| Read-only column | Muted gray text | Virtual column or non-editable cell without `ROWID`/PK |
-| Search hit cell | Vivid orange border/highlight | Cell matching in-grid search |
+| State               | Background Color (Light Theme Guide) | Description                                            |
+| :------------------ | :----------------------------------- | :----------------------------------------------------- |
+| Normal cell         | White / alternating ultra-light gray | Unmodified data fetched from DB                        |
+| `NULL` value        | Light gray italic `<NULL>`           | Clearly distinguished from empty string `""`           |
+| Modified cell       | Pale yellow (`#FFF8C5`)              | Locally modified (not yet Applied)                     |
+| Newly added row     | Pale green (`#E6FFEC`)               | Pending `INSERT` row (not yet Applied)                 |
+| Marked for deletion | Pale red (`#FFEBE9`) + strikethrough | Pending `DELETE` row (not yet Applied)                 |
+| Read-only column    | Muted gray text                      | Virtual column or non-editable cell without `ROWID`/PK |
+| Search hit cell     | Vivid orange border/highlight        | Cell matching in-grid search                           |
 
 ---
 
 ## 5. Primary Keyboard Shortcuts (Customizable)
 
-| Action | Default Key | Notes |
-| :--- | :--- | :--- |
-| Execute SQL (statement at cursor / selection) | `Ctrl + Enter` or `F5` | `F5` also bound for OSqlEdit compatibility |
-| Execute SQL Sequentially (entire script) | `Ctrl + Shift + Enter` | Executes semicolon-delimited statements in sequence |
-| Get Explain Plan | `Ctrl + E` | Explain Plan |
-| Cancel Running Query | `Esc` | Active only during execution |
-| Trigger Code Completion | `Ctrl + Space` | Auto-popup can also be configured |
-| Show Parameter Hints | `Ctrl + Shift + Space` | Function arguments popup |
-| Format SQL | `Ctrl + Shift + F` | |
-| Find / Replace | `Ctrl + F` / `Ctrl + H` | Shared across editor and grid |
-| Commit / Rollback | `Ctrl + Shift + C` / `Ctrl + Shift + R` | Uses `Shift` modifier to prevent accidents |
-| Toggle Object Browser | `F8` | Useful when maximizing workspace area |
-| Set Grid Cell to `NULL` | `Ctrl + Delete` | In edit mode |
-| Open Data Editor Dialog | `F2` / `Shift + Enter` | For long text / CLOB editing |
-| Duplicate Selected Row (Grid) | `Ctrl + D` | Convenient for creating test data |
+| Action                                        | Default Key                             | Notes                                               |
+| :-------------------------------------------- | :-------------------------------------- | :-------------------------------------------------- |
+| Execute SQL (statement at cursor / selection) | `Ctrl + Enter` or `F5`                  | `F5` also bound for OSqlEdit compatibility          |
+| Execute SQL Sequentially (entire script)      | `Ctrl + Shift + Enter`                  | Executes semicolon-delimited statements in sequence |
+| Get Explain Plan                              | `Ctrl + E`                              | Explain Plan                                        |
+| Cancel Running Query                          | `Esc`                                   | Active only during execution                        |
+| Trigger Code Completion                       | `Ctrl + Space`                          | Auto-popup can also be configured                   |
+| Show Parameter Hints                          | `Ctrl + Shift + Space`                  | Function arguments popup                            |
+| Format SQL                                    | `Ctrl + Shift + F`                      |                                                     |
+| Find / Replace                                | `Ctrl + F` / `Ctrl + H`                 | Shared across editor and grid                       |
+| Commit / Rollback                             | `Ctrl + Shift + C` / `Ctrl + Shift + R` | Uses `Shift` modifier to prevent accidents          |
+| Toggle Object Browser                         | `F8`                                    | Useful when maximizing workspace area               |
+| Set Grid Cell to `NULL`                       | `Ctrl + Delete`                         | In edit mode                                        |
+| Open Data Editor Dialog                       | `F2` / `Shift + Enter`                  | For long text / CLOB editing                        |
+| Duplicate Selected Row (Grid)                 | `Ctrl + D`                              | Convenient for creating test data                   |

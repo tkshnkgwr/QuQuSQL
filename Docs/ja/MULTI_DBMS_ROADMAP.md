@@ -35,11 +35,11 @@ crates/
 └── ququ-app         # UnifiedDbFactory へのディスパッチ追加
 ```
 
-| DBMS | 新規クレート | 採用候補ドライバ | 選定理由 |
-| :--- | :--- | :--- | :--- |
-| **PostgreSQL** | `ququ-db-postgres` | `tokio-postgres` + `tokio-postgres-rustls` | Pure Rust のデファクトスタンダード。`CancelToken` による安全なクエリ中断・型情報取得が充実。 |
-| **MySQL / MariaDB** | `ququ-db-mysql` | `mysql_async`（`rustls`） | Pure Rust で `tokio` と親和性が高く、プリペアドステートメント・型変換・TLS が安定。 |
-| **SQL Server** | `ququ-db-mssql` | `tiberius` + `tokio-util` | Pure Rust の TDS プロトコル実装。SQL 認証・TLS 暗号化・主要データ型（`DECIMAL`/`DATETIME2`/`UNIQUEIDENTIFIER` 等）に対応。 |
+| DBMS                | 新規クレート       | 採用候補ドライバ                           | 選定理由                                                                                                                   |
+| :------------------ | :----------------- | :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------------- |
+| **PostgreSQL**      | `ququ-db-postgres` | `tokio-postgres` + `tokio-postgres-rustls` | Pure Rust のデファクトスタンダード。`CancelToken` による安全なクエリ中断・型情報取得が充実。                               |
+| **MySQL / MariaDB** | `ququ-db-mysql`    | `mysql_async`（`rustls`）                  | Pure Rust で `tokio` と親和性が高く、プリペアドステートメント・型変換・TLS が安定。                                        |
+| **SQL Server**      | `ququ-db-mssql`    | `tiberius` + `tokio-util`                  | Pure Rust の TDS プロトコル実装。SQL 認証・TLS 暗号化・主要データ型（`DECIMAL`/`DATETIME2`/`UNIQUEIDENTIFIER` 等）に対応。 |
 
 > [!NOTE]
 > **非同期ランタイムの扱い**: 現行の `ququ-db-oracle` と同様、各非同期ドライバの `DbSession` 実装は内部で軽量な `tokio::runtime::Runtime`（`new_current_thread`）を保持し、`DbWorker` の専用ワーカースレッドから同期的に `block_on` する構成を基本とします。これにより `DbSession` トレイトを非同期化せず既存コードへの波及を最小限に抑えられます。
@@ -87,22 +87,22 @@ pub enum SslMode {
 
 `quote_identifier` / `format_sql_literal`（`ququ-core::export`）および `placeholder` / `build_row_where_clause`（`ququ-sql::dml_gen`）を以下の方言仕様へ拡張済みです。
 
-| 項目 | SQLite | Oracle | PostgreSQL | MySQL / MariaDB | SQL Server (MSSQL) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **識別子クォート** | `"name"` (`""`) | `"name"` (`""`) | `"name"` (`""`) | `` `name` `` (```` `` ````) | `[name]` (`]]`) |
-| **DML プレースホルダ** | `?1`, `?2` | `:1`, `:2` | `$1`, `$2` | `?`, `?`（位置順） | `@P1`, `@P2` |
-| **バイナリリテラル** | `X'...'` | `HEXTORAW('...')` | `E'\\x...'` / `decode('...','hex')` | `X'...'` | `0x...` |
-| **グリッド編集 行識別** | `rowid` / PK | `ROWID` / PK | `ctid`（優先）/ PK | PK 必須（なければ RO） | PK 必須（なければ RO） |
-| **SAVEPOINT 作成** | `SAVEPOINT sp` | `SAVEPOINT sp` | `SAVEPOINT sp` | `SAVEPOINT sp` | `SAVE TRANSACTION sp` |
-| **SAVEPOINT ロールバック** | `ROLLBACK TO sp` | `ROLLBACK TO sp` | `ROLLBACK TO SAVEPOINT sp` | `ROLLBACK TO SAVEPOINT sp` | `ROLLBACK TRANSACTION sp` |
-| **行頭/件数制限（編集読込）** | `LIMIT n` | `FETCH FIRST n ROWS ONLY` | `LIMIT n` | `LIMIT n` | `TOP (n)` / `OFFSET 0 ROWS FETCH NEXT n ROWS ONLY` |
+| 項目                          | SQLite           | Oracle                    | PostgreSQL                          | MySQL / MariaDB             | SQL Server (MSSQL)                                 |
+| :---------------------------- | :--------------- | :------------------------ | :---------------------------------- | :-------------------------- | :------------------------------------------------- |
+| **識別子クォート**            | `"name"` (`""`)  | `"name"` (`""`)           | `"name"` (`""`)                     | `` `name` `` (```` `` ````) | `[name]` (`]]`)                                    |
+| **DML プレースホルダ**        | `?1`, `?2`       | `:1`, `:2`                | `$1`, `$2`                          | `?`, `?`（位置順）          | `@P1`, `@P2`                                       |
+| **バイナリリテラル**          | `X'...'`         | `HEXTORAW('...')`         | `E'\\x...'` / `decode('...','hex')` | `X'...'`                    | `0x...`                                            |
+| **グリッド編集 行識別**       | `rowid` / PK     | `ROWID` / PK              | `ctid`（優先）/ PK                  | PK 必須（なければ RO）      | PK 必須（なければ RO）                             |
+| **SAVEPOINT 作成**            | `SAVEPOINT sp`   | `SAVEPOINT sp`            | `SAVEPOINT sp`                      | `SAVEPOINT sp`              | `SAVE TRANSACTION sp`                              |
+| **SAVEPOINT ロールバック**    | `ROLLBACK TO sp` | `ROLLBACK TO sp`          | `ROLLBACK TO SAVEPOINT sp`          | `ROLLBACK TO SAVEPOINT sp`  | `ROLLBACK TRANSACTION sp`                          |
+| **行頭/件数制限（編集読込）** | `LIMIT n`        | `FETCH FIRST n ROWS ONLY` | `LIMIT n`                           | `LIMIT n`                   | `TOP (n)` / `OFFSET 0 ROWS FETCH NEXT n ROWS ONLY` |
 
 ### 3.4 `ququ-ui`: 接続ダイアログ・エラー行ジャンプの拡張（実装済み）
 
 - **接続ダイアログ（`dialogs.rs`）**:
   - `DbType` 選択時にポート番号を自動でデフォルト値へ補完する機能を実装済み（未編集時）。
   - SQLite（ファイル選択）、Oracle（Direct / TNS）、PostgreSQL / MySQL / SQL Server（ホスト・ポート・DB名・ユーザー・SSL モード・自己署名許可）のフォーム動的切替を実装済み。
-- **エラー行ジャンプ（`layout.rs`）**:
+- **エラー行ジャンプ（`layout/bottom_panes.rs`）**:
   - PostgreSQL（`LINE 3:` / `Position: 42`）、MySQL（`at line 3`）、SQL Server（`Line 3`）のエラーメッセージパターンを既存の抽出パーサへ追加済み。
 
 ---

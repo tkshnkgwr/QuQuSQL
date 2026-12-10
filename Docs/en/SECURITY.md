@@ -40,16 +40,16 @@ Additionally, adopting a pure Rust driver (`oracle-rs`) instead of C libraries (
 
 ### Visual Identification & Safety Guards by Environment Tier (`EnvironmentTier`)
 
-| Protection Item | `Development` / `Local` | `Staging` | `Production` |
-| :--- | :--- | :--- | :--- |
-| **Separation in connection list (prevent misconnection)** | Blue/green badge `[Dev]` `[Local]` | Yellow–orange badge `[Staging]` | **Red-bordered dedicated section + `[Production]` badge** (optionally collapsed by default); connect button changes to `⚠ Connect to Production` |
-| **Visual cue after connecting** | Thin blue/green accent line | Yellow–orange accent + badge | **Persistent red warning banner at top of window** (`⚠ Connected to Production`) + emphasized status bar |
-| **Initial mode upon connection** | Normal (Read/Write) | Normal (Read-Only configurable) | **Connects in Read-Only mode by default** (explicit unlock required for writes; configurable per profile) |
-| **On `COMMIT` execution** | Immediate execution | Confirmation dialog (configurable) | **Mandatory forced confirmation dialog** ("This is a Production environment. Are you sure you want to commit?" + uncommitted count; default focus = Cancel) |
-| **Before DML execution** | Warn only on `UPDATE`/`DELETE` without `WHERE` | Confirmation dialog (configurable) | **Mandatory pre-execution confirmation dialog** (displays summary of target SQL) |
-| **Before DDL execution** | Warn only if uncommitted changes exist | Mandatory confirmation dialog | **Strict confirmation dialog required** (implicit-commit warning + default focus = Cancel) |
-| **On Grid Apply** | SQL preview confirmation | SQL preview confirmation | **Mandatory SQL preview confirmation with Production warning** (`SAVEPOINT`-protected) |
-| **Shortcut misoperation guard** | Standard behavior | Routed through confirmation dialog | **Single-key immediate confirm prohibited** (always routed through dialog; rapid `Enter` presses will not accidentally confirm) |
+| Protection Item                                           | `Development` / `Local`                        | `Staging`                          | `Production`                                                                                                                                                |
+| :-------------------------------------------------------- | :--------------------------------------------- | :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Separation in connection list (prevent misconnection)** | Blue/green badge `[Dev]` `[Local]`             | Yellow–orange badge `[Staging]`    | **Red-bordered dedicated section + `[Production]` badge** (optionally collapsed by default); connect button changes to `⚠ Connect to Production`            |
+| **Visual cue after connecting**                           | Thin blue/green accent line                    | Yellow–orange accent + badge       | **Persistent red warning banner at top of window** (`⚠ Connected to Production`) + emphasized status bar                                                    |
+| **Initial mode upon connection**                          | Normal (Read/Write)                            | Normal (Read-Only configurable)    | **Connects in Read-Only mode by default** (explicit unlock required for writes; configurable per profile)                                                   |
+| **On `COMMIT` execution**                                 | Immediate execution                            | Confirmation dialog (configurable) | **Mandatory forced confirmation dialog** ("This is a Production environment. Are you sure you want to commit?" + uncommitted count; default focus = Cancel) |
+| **Before DML execution**                                  | Warn only on `UPDATE`/`DELETE` without `WHERE` | Confirmation dialog (configurable) | **Mandatory pre-execution confirmation dialog** (displays summary of target SQL)                                                                            |
+| **Before DDL execution**                                  | Warn only if uncommitted changes exist         | Mandatory confirmation dialog      | **Strict confirmation dialog required** (implicit-commit warning + default focus = Cancel)                                                                  |
+| **On Grid Apply**                                         | SQL preview confirmation                       | SQL preview confirmation           | **Mandatory SQL preview confirmation with Production warning** (`SAVEPOINT`-protected)                                                                      |
+| **Shortcut misoperation guard**                           | Standard behavior                              | Routed through confirmation dialog | **Single-key immediate confirm prohibited** (always routed through dialog; rapid `Enter` presses will not accidentally confirm)                             |
 
 ---
 

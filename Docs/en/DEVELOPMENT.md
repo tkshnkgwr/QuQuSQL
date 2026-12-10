@@ -28,13 +28,13 @@ cd QuQuSQL
 
 ## 2. Command Quick Reference
 
-| Purpose | Command | Characteristics & Speed |
-| :--- | :--- | :--- |
-| **Daily development & debug launch** | `cargo run -p ququ-app` | Fast incremental builds for workspace crates; external GUI dependencies run fully optimized to maintain 60 FPS |
-| **Verify with release optimizations** | `cargo run -p ququ-app --release` | Validates production-equivalent startup speed and memory usage with LTO and maximum optimizations |
-| **Build standalone release EXE** | `cargo build -p ququ-app --release` | Outputs `target/release/QuQuSQL.exe` (single binary) |
-| **Type & lint checks across all crates** | `cargo clippy --workspace --all-targets` | Detects unused code, inefficient allocations, and warnings |
-| **Format codebase** | `cargo fmt --all` | Enforces consistent code style across the entire project |
+| Purpose                                  | Command                                  | Characteristics & Speed                                                                                        |
+| :--------------------------------------- | :--------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
+| **Daily development & debug launch**     | `cargo run -p ququ-app`                  | Fast incremental builds for workspace crates; external GUI dependencies run fully optimized to maintain 60 FPS |
+| **Verify with release optimizations**    | `cargo run -p ququ-app --release`        | Validates production-equivalent startup speed and memory usage with LTO and maximum optimizations              |
+| **Build standalone release EXE**         | `cargo build -p ququ-app --release`      | Outputs `target/release/QuQuSQL.exe` (single binary)                                                           |
+| **Type & lint checks across all crates** | `cargo clippy --workspace --all-targets` | Detects unused code, inefficient allocations, and warnings                                                     |
+| **Format codebase**                      | `cargo fmt --all`                        | Enforces consistent code style across the entire project                                                       |
 
 ---
 

@@ -35,11 +35,11 @@ crates/
 └── ququ-app         # Add dispatch branches to UnifiedDbFactory
 ```
 
-| DBMS | New Crate | Candidate Driver | Selection Rationale |
-| :--- | :--- | :--- | :--- |
-| **PostgreSQL** | `ququ-db-postgres` | `tokio-postgres` + `tokio-postgres-rustls` | Pure Rust de facto standard. Rich support for safe query cancellation via `CancelToken` and type metadata. |
-| **MySQL / MariaDB** | `ququ-db-mysql` | `mysql_async` (`rustls`) | Pure Rust with strong `tokio` integration; stable prepared statements, type conversions, and TLS. |
-| **SQL Server** | `ququ-db-mssql` | `tiberius` + `tokio-util` | Pure Rust TDS protocol implementation. Supports SQL authentication, TLS encryption, and major types (`DECIMAL`/`DATETIME2`/`UNIQUEIDENTIFIER`, etc.). |
+| DBMS                | New Crate          | Candidate Driver                           | Selection Rationale                                                                                                                                   |
+| :------------------ | :----------------- | :----------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **PostgreSQL**      | `ququ-db-postgres` | `tokio-postgres` + `tokio-postgres-rustls` | Pure Rust de facto standard. Rich support for safe query cancellation via `CancelToken` and type metadata.                                            |
+| **MySQL / MariaDB** | `ququ-db-mysql`    | `mysql_async` (`rustls`)                   | Pure Rust with strong `tokio` integration; stable prepared statements, type conversions, and TLS.                                                     |
+| **SQL Server**      | `ququ-db-mssql`    | `tiberius` + `tokio-util`                  | Pure Rust TDS protocol implementation. Supports SQL authentication, TLS encryption, and major types (`DECIMAL`/`DATETIME2`/`UNIQUEIDENTIFIER`, etc.). |
 
 > [!NOTE]
 > **Async Runtime Strategy**: Just like `ququ-db-oracle`, each async driver's `DbSession` implementation holds a lightweight `tokio::runtime::Runtime` (`new_current_thread`) internally and calls `block_on` synchronously from `DbWorker`'s dedicated worker thread. This keeps the `DbSession` trait synchronous and minimizes impact on existing code.
@@ -87,22 +87,22 @@ Added fields on `ConnectionProfile` (implemented):
 
 Extended `quote_identifier` / `format_sql_literal` (`ququ-core::export`) and `placeholder` / `build_row_where_clause` (`ququ-sql::dml_gen`) to cover the following dialect matrix:
 
-| Item | SQLite | Oracle | PostgreSQL | MySQL / MariaDB | SQL Server (MSSQL) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Identifier Quoting** | `"name"` (`""`) | `"name"` (`""`) | `"name"` (`""`) | `` `name` `` (```` `` ````) | `[name]` (`]]`) |
-| **DML Placeholders** | `?1`, `?2` | `:1`, `:2` | `$1`, `$2` | `?`, `?` (positional) | `@P1`, `@P2` |
-| **Binary Literals** | `X'...'` | `HEXTORAW('...')` | `E'\\x...'` / `decode('...','hex')` | `X'...'` | `0x...` |
-| **Grid Edit Row Key** | `rowid` / PK | `ROWID` / PK | `ctid` (preferred) / PK | PK required (else RO) | PK required (else RO) |
-| **Create SAVEPOINT** | `SAVEPOINT sp` | `SAVEPOINT sp` | `SAVEPOINT sp` | `SAVEPOINT sp` | `SAVE TRANSACTION sp` |
-| **Rollback SAVEPOINT** | `ROLLBACK TO sp` | `ROLLBACK TO sp` | `ROLLBACK TO SAVEPOINT sp` | `ROLLBACK TO SAVEPOINT sp` | `ROLLBACK TRANSACTION sp` |
-| **Row Limit (Grid Load)** | `LIMIT n` | `FETCH FIRST n ROWS ONLY` | `LIMIT n` | `LIMIT n` | `TOP (n)` / `OFFSET 0 ROWS FETCH NEXT n ROWS ONLY` |
+| Item                      | SQLite           | Oracle                    | PostgreSQL                          | MySQL / MariaDB             | SQL Server (MSSQL)                                 |
+| :------------------------ | :--------------- | :------------------------ | :---------------------------------- | :-------------------------- | :------------------------------------------------- |
+| **Identifier Quoting**    | `"name"` (`""`)  | `"name"` (`""`)           | `"name"` (`""`)                     | `` `name` `` (```` `` ````) | `[name]` (`]]`)                                    |
+| **DML Placeholders**      | `?1`, `?2`       | `:1`, `:2`                | `$1`, `$2`                          | `?`, `?` (positional)       | `@P1`, `@P2`                                       |
+| **Binary Literals**       | `X'...'`         | `HEXTORAW('...')`         | `E'\\x...'` / `decode('...','hex')` | `X'...'`                    | `0x...`                                            |
+| **Grid Edit Row Key**     | `rowid` / PK     | `ROWID` / PK              | `ctid` (preferred) / PK             | PK required (else RO)       | PK required (else RO)                              |
+| **Create SAVEPOINT**      | `SAVEPOINT sp`   | `SAVEPOINT sp`            | `SAVEPOINT sp`                      | `SAVEPOINT sp`              | `SAVE TRANSACTION sp`                              |
+| **Rollback SAVEPOINT**    | `ROLLBACK TO sp` | `ROLLBACK TO sp`          | `ROLLBACK TO SAVEPOINT sp`          | `ROLLBACK TO SAVEPOINT sp`  | `ROLLBACK TRANSACTION sp`                          |
+| **Row Limit (Grid Load)** | `LIMIT n`        | `FETCH FIRST n ROWS ONLY` | `LIMIT n`                           | `LIMIT n`                   | `TOP (n)` / `OFFSET 0 ROWS FETCH NEXT n ROWS ONLY` |
 
 ### 3.4 `ququ-ui`: Extending Connection Dialog & Error Line Jump (Implemented)
 
 - **Connection Dialog (`dialogs.rs`)**:
   - Implemented automatic default port filling when switching `DbType` (if unedited).
   - Implemented dynamic form switching for SQLite (file picker), Oracle (Direct / TNS), and PostgreSQL / MySQL / SQL Server (host, port, DB name, username, SSL mode, trust self-signed cert).
-- **Error Line Jump (`layout.rs`)**:
+- **Error Line Jump (`layout/bottom_panes.rs`)**:
   - Added error message patterns for PostgreSQL (`LINE 3:` / `Position: 42`), MySQL (`at line 3`), and SQL Server (`Line 3`) to the existing extraction parser.
 
 ---

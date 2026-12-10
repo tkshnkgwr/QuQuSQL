@@ -100,15 +100,15 @@ graph TD
     Sql --> Core
 ```
 
-| Crate | Responsibilities & Roles | Workspace Dependencies |
-| :--- | :--- | :--- |
-| `ququ-core` | Low-memory `ResultSet`, direct editing model (`EditableTableData` / `GridPatch`), CSV/TSV/INSERT export, connection profiles, `tnsnames.ora` parser, multi-DBMS dialect definitions | None |
-| `ququ-sql` | SQL tokenizer, statement splitter, `StatementKind` detection, `WHERE`-less dangerous DML detection, multi-DBMS minimal-diff parameterized DML generation | `ququ-core` |
-| `ququ-db` | `DbDriver` / `DbSession` abstraction traits, non-blocking asynchronous DB worker | `ququ-core`, `ququ-sql` |
-| `ququ-db-sqlite` | SQLite driver implementation (`rusqlite 0.43` bundled, manual transactions, `SAVEPOINT`-protected apply) | `ququ-core`, `ququ-db` |
-| `ququ-db-oracle` | Oracle Database driver implementation (Pure Rust `oracle-rs`, `ROWID` editing, metadata retrieval) | `ququ-core`, `ququ-db` |
-| `ququ-ui` | `egui 0.38` 2×2 layout, SQL editor, virtual result/edit grids, object browser, safety confirmation dialogs | `ququ-core`, `ququ-sql` |
-| `ququ-app` | Application entrypoint (`eframe 0.38` + `mimalloc` + Windows Japanese font initialization) | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
+| Crate            | Responsibilities & Roles                                                                                                                                                            | Workspace Dependencies                                                |
+| :--------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
+| `ququ-core`      | Low-memory `ResultSet`, direct editing model (`EditableTableData` / `GridPatch`), CSV/TSV/INSERT export, connection profiles, `tnsnames.ora` parser, multi-DBMS dialect definitions | None                                                                  |
+| `ququ-sql`       | SQL tokenizer, statement splitter, `StatementKind` detection, `WHERE`-less dangerous DML detection, multi-DBMS minimal-diff parameterized DML generation                            | `ququ-core`                                                           |
+| `ququ-db`        | `DbDriver` / `DbSession` abstraction traits, non-blocking asynchronous DB worker                                                                                                    | `ququ-core`, `ququ-sql`                                               |
+| `ququ-db-sqlite` | SQLite driver implementation (`rusqlite 0.43` bundled, manual transactions, `SAVEPOINT`-protected apply)                                                                            | `ququ-core`, `ququ-db`                                                |
+| `ququ-db-oracle` | Oracle Database driver implementation (Pure Rust `oracle-rs`, `ROWID` editing, metadata retrieval)                                                                                  | `ququ-core`, `ququ-db`                                                |
+| `ququ-ui`        | `egui 0.38` 2×2 layout, SQL editor, virtual result/edit grids, object browser, safety confirmation dialogs                                                                          | `ququ-core`, `ququ-sql`                                               |
+| `ququ-app`       | Application entrypoint (`eframe 0.38` + `mimalloc` + Windows Japanese font initialization)                                                                                          | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
 
 ---
 
@@ -179,17 +179,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Detailed specifications, UI designs, architecture, and test plans are organized in [Docs/README.md](./Docs/README.md) (English Hub: [Docs/en/README.md](./Docs/en/README.md)).
 
-| Document | Description |
-| :--- | :--- |
-| [SPECIFICATION.md](./Docs/en/SPECIFICATION.md) | Product requirements, non-functional goals, feature specs, and Phase 1–4 roadmap |
-| [GUI_DESIGN.md](./Docs/en/GUI_DESIGN.md) | 2×2 split-pane layout, grid visual feedback, and keyboard shortcuts |
-| [ARCHITECTURE.md](./Docs/en/ARCHITECTURE.md) | Cargo Workspace structure, low-memory data structures, and async worker design |
-| [SETTINGS_DESIGN.md](./Docs/en/SETTINGS_DESIGN.md) | Windows standard directories and `config.toml` / `connections.toml` specifications |
+| Document                                                 | Description                                                                             |
+| :------------------------------------------------------- | :-------------------------------------------------------------------------------------- |
+| [SPECIFICATION.md](./Docs/en/SPECIFICATION.md)           | Product requirements, non-functional goals, feature specs, and Phase 1–4 roadmap        |
+| [GUI_DESIGN.md](./Docs/en/GUI_DESIGN.md)                 | 2×2 split-pane layout, grid visual feedback, and keyboard shortcuts                     |
+| [ARCHITECTURE.md](./Docs/en/ARCHITECTURE.md)             | Cargo Workspace structure, low-memory data structures, and async worker design          |
+| [SETTINGS_DESIGN.md](./Docs/en/SETTINGS_DESIGN.md)       | Windows standard directories and `config.toml` / `connections.toml` specifications      |
 | [MULTI_DBMS_ROADMAP.md](./Docs/en/MULTI_DBMS_ROADMAP.md) | PostgreSQL / MySQL / SQL Server common foundation (Phase 5-0 complete) & phased roadmap |
-| [DEVELOPMENT.md](./Docs/en/DEVELOPMENT.md) | Environment setup, hybrid optimization profile, and crate boundary rules |
-| [TESTING.md](./Docs/en/TESTING.md) | Per-crate testing strategy and performance verification criteria |
-| [SECURITY.md](./Docs/en/SECURITY.md) | Memory safety, zero-password-storage policy, and production safeguard policies |
-| [CHANGELOG.md](./Docs/en/CHANGELOG.md) | Changelog following Keep a Changelog and SemVer |
+| [DEVELOPMENT.md](./Docs/en/DEVELOPMENT.md)               | Environment setup, hybrid optimization profile, and crate boundary rules                |
+| [TESTING.md](./Docs/en/TESTING.md)                       | Per-crate testing strategy and performance verification criteria                        |
+| [SECURITY.md](./Docs/en/SECURITY.md)                     | Memory safety, zero-password-storage policy, and production safeguard policies          |
+| [CHANGELOG.md](./Docs/en/CHANGELOG.md)                   | Changelog following Keep a Changelog and SemVer                                         |
 
 ---
 

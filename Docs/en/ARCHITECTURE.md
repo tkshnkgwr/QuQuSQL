@@ -137,13 +137,13 @@ graph TD
 
 ## 4. Technical Strategies for Fast Startup & Low Memory
 
-| Challenge | Solution | Effect |
-| :--- | :--- | :--- |
+| Challenge                                       | Solution                                                                                                                                                                                                            | Effect                                                     |
+| :---------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------- |
 | **Startup delay & binary bloat from CJK fonts** | On Windows, asynchronously/lazily load system Japanese fonts (`BIZ UDGothic` / `Meiryo UI` / `Consolas`, etc.) from file paths (with a lightweight subset fallback). Avoid `include_bytes!` of huge Noto CJK fonts. | Startup in the ~200 ms range; binary size kept to a few MB |
-| **Immediate-mode GUI CPU consumption** | Preserve `eframe`'s default event-driven mode and avoid unnecessary animations or spurious `request_repaint()` calls. | 0% CPU usage at idle |
-| **Memory explosion on large datasets** | ① Flat `Vec<CellValue>` + `CompactString` ② Default fetch limit (e.g., initial 1,000 rows + Fetch More on scroll or Fetch All) ③ Sparse storage of edit diffs only | Low memory and instant response even with 100k rows |
-| **GPU texture atlas bloat** | Limit font size variants (unified scale across UI, editor, and grid) and avoid keeping unnecessary custom textures resident. | Stable VRAM / RAM footprint |
-| **Release binary optimization** | Configure `lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3` under `[profile.release]` in `Cargo.toml`. | Maximum execution speed and lean binary size |
+| **Immediate-mode GUI CPU consumption**          | Preserve `eframe`'s default event-driven mode and avoid unnecessary animations or spurious `request_repaint()` calls.                                                                                               | 0% CPU usage at idle                                       |
+| **Memory explosion on large datasets**          | ① Flat `Vec<CellValue>` + `CompactString` ② Default fetch limit (e.g., initial 1,000 rows + Fetch More on scroll or Fetch All) ③ Sparse storage of edit diffs only                                                  | Low memory and instant response even with 100k rows        |
+| **GPU texture atlas bloat**                     | Limit font size variants (unified scale across UI, editor, and grid) and avoid keeping unnecessary custom textures resident.                                                                                        | Stable VRAM / RAM footprint                                |
+| **Release binary optimization**                 | Configure `lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3` under `[profile.release]` in `Cargo.toml`.                                                                                           | Maximum execution speed and lean binary size               |
 
 ---
 

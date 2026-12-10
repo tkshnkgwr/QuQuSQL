@@ -100,15 +100,15 @@ graph TD
     Sql --> Core
 ```
 
-| クレート名 | 責務と役割 | ワークスペース内依存 |
-| :--- | :--- | :--- |
-| `ququ-core` | 省メモリ `ResultSet`、直接編集モデル (`EditableTableData` / `GridPatch`)、CSV/TSV/INSERT 出力、接続設定・`tnsnames.ora` パーサ、マルチ DBMS 方言定義 | なし |
-| `ququ-sql` | SQL トークナイザ・文分割・`StatementKind` 判定、`WHERE` なし危険 DML 検知、マルチ DBMS 対応最小差分パラメータ化 DML 生成 | `ququ-core` |
-| `ququ-db` | `DbDriver` / `DbSession` 抽象トレイト、UI 非ブロッキングの非同期 DB ワーカー | `ququ-core`, `ququ-sql` |
-| `ququ-db-sqlite` | SQLite ドライバ実装（`rusqlite 0.43` bundled、手動トランザクション、`SAVEPOINT` 保護適用） | `ququ-core`, `ququ-db` |
-| `ququ-db-oracle` | Oracle Database ドライバ実装（Pure Rust `oracle-rs`、`ROWID` 編集、メタデータ取得） | `ququ-core`, `ququ-db` |
-| `ququ-ui` | `egui 0.38` 2×2 レイアウト、SQL エディタ、仮想結果グリッド／編集グリッド、オブジェクトブラウザ、安全確認ダイアログ | `ququ-core`, `ququ-sql` |
-| `ququ-app` | アプリケーション本体エントリポイント（`eframe 0.38` + `mimalloc` + Windows 日本語フォント初期化） | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
+| クレート名       | 責務と役割                                                                                                                                           | ワークスペース内依存                                                  |
+| :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
+| `ququ-core`      | 省メモリ `ResultSet`、直接編集モデル (`EditableTableData` / `GridPatch`)、CSV/TSV/INSERT 出力、接続設定・`tnsnames.ora` パーサ、マルチ DBMS 方言定義 | なし                                                                  |
+| `ququ-sql`       | SQL トークナイザ・文分割・`StatementKind` 判定、`WHERE` なし危険 DML 検知、マルチ DBMS 対応最小差分パラメータ化 DML 生成                             | `ququ-core`                                                           |
+| `ququ-db`        | `DbDriver` / `DbSession` 抽象トレイト、UI 非ブロッキングの非同期 DB ワーカー                                                                         | `ququ-core`, `ququ-sql`                                               |
+| `ququ-db-sqlite` | SQLite ドライバ実装（`rusqlite 0.43` bundled、手動トランザクション、`SAVEPOINT` 保護適用）                                                           | `ququ-core`, `ququ-db`                                                |
+| `ququ-db-oracle` | Oracle Database ドライバ実装（Pure Rust `oracle-rs`、`ROWID` 編集、メタデータ取得）                                                                  | `ququ-core`, `ququ-db`                                                |
+| `ququ-ui`        | `egui 0.38` 2×2 レイアウト、SQL エディタ、仮想結果グリッド／編集グリッド、オブジェクトブラウザ、安全確認ダイアログ                                   | `ququ-core`, `ququ-sql`                                               |
+| `ququ-app`       | アプリケーション本体エントリポイント（`eframe 0.38` + `mimalloc` + Windows 日本語フォント初期化）                                                    | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
 
 ---
 
@@ -179,17 +179,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 詳細な仕様・画面設計・アーキテクチャ・テスト計画は [Docs/README.md](./Docs/README.md)（日本語ハブ: [Docs/ja/README.md](./Docs/ja/README.md)）にまとめています。
 
-| ドキュメント | 内容 |
-| :--- | :--- |
-| [SPECIFICATION.md](./Docs/ja/SPECIFICATION.md) | 製品要件・非機能要件・機能仕様・Phase 1〜4 ロードマップ |
-| [GUI_DESIGN.md](./Docs/ja/GUI_DESIGN.md) | 2×2 スプリットペイン構成・グリッド視覚フィードバック・ショートカット一覧 |
-| [ARCHITECTURE.md](./Docs/ja/ARCHITECTURE.md) | Cargo Workspace 構成・省メモリデータ構造・非同期ワーカー設計 |
-| [SETTINGS_DESIGN.md](./Docs/ja/SETTINGS_DESIGN.md) | Windows 標準ディレクトリ・`config.toml` / `connections.toml` 仕様 |
+| ドキュメント                                             | 内容                                                                           |
+| :------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| [SPECIFICATION.md](./Docs/ja/SPECIFICATION.md)           | 製品要件・非機能要件・機能仕様・Phase 1〜4 ロードマップ                        |
+| [GUI_DESIGN.md](./Docs/ja/GUI_DESIGN.md)                 | 2×2 スプリットペイン構成・グリッド視覚フィードバック・ショートカット一覧       |
+| [ARCHITECTURE.md](./Docs/ja/ARCHITECTURE.md)             | Cargo Workspace 構成・省メモリデータ構造・非同期ワーカー設計                   |
+| [SETTINGS_DESIGN.md](./Docs/ja/SETTINGS_DESIGN.md)       | Windows 標準ディレクトリ・`config.toml` / `connections.toml` 仕様              |
 | [MULTI_DBMS_ROADMAP.md](./Docs/ja/MULTI_DBMS_ROADMAP.md) | PostgreSQL / MySQL / SQL Server 共通基盤（Phase 5-0 完了）・段階的ロードマップ |
-| [DEVELOPMENT.md](./Docs/ja/DEVELOPMENT.md) | 環境構築・ハイブリッド最適化プロファイル・クレート境界規約 |
-| [TESTING.md](./Docs/ja/TESTING.md) | クレート別テスト方針・パフォーマンス検証基準 |
-| [SECURITY.md](./Docs/ja/SECURITY.md) | メモリ安全性・パスワード非保存・本番環境誤操作防止ポリシー |
-| [CHANGELOG.md](./Docs/ja/CHANGELOG.md) | Keep a Changelog / SemVer 準拠の変更履歴 |
+| [DEVELOPMENT.md](./Docs/ja/DEVELOPMENT.md)               | 環境構築・ハイブリッド最適化プロファイル・クレート境界規約                     |
+| [TESTING.md](./Docs/ja/TESTING.md)                       | クレート別テスト方針・パフォーマンス検証基準                                   |
+| [SECURITY.md](./Docs/ja/SECURITY.md)                     | メモリ安全性・パスワード非保存・本番環境誤操作防止ポリシー                     |
+| [CHANGELOG.md](./Docs/ja/CHANGELOG.md)                   | Keep a Changelog / SemVer 準拠の変更履歴                                       |
 
 ---
 
