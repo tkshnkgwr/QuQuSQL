@@ -19,10 +19,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// SQLite データベースセッション。
+///
+/// 接続直後は自動コミット状態だが、更新系 DML や直接編集バッチを実行する直前に
+/// 明示的な `BEGIN TRANSACTION` を発行することで、ユーザーの `COMMIT` / `ROLLBACK` 操作まで
+/// 未コミット変更を安全に保持する。
 pub struct SqliteSession {
+    /// `rusqlite` 接続ハンドル
     conn: Connection,
+    /// UI 表示用の接続先ラベル（ファイルパスまたは `:memory:`）
     target_label: String,
+    /// 現在トランザクション内で実行した未コミット DML 操作数
     uncommitted_ops: usize,
+    /// フェッチループ中に外部スレッドから参照される中断フラグ
     cancel_flag: Arc<AtomicBool>,
 }
 
@@ -60,13 +68,15 @@ impl SqliteSession {
     }
 
     /// 指定されたオフセットと上限件数で SELECT クエリを実行し、結果セットを構築する。
+    ///
+    /// SQLite のカーソルは前進のみのため、追加フェッチ時は `offset` 行分を読み飛ばしたうえで
+    /// 最大 `limit` 件（`0` の場合は無制限）を取得し、さらに後続行が存在すれば `has_more = true` を設定する。
     fn run_query_window(&mut self, sql: &str, offset: usize, limit: usize) -> Result<ResultSet> {
         let start = Instant::now();
         let mut stmt = self.conn.prepare(sql)?;
         let col_count = stmt.column_count();
         let columns: Vec<ColumnMeta> = stmt
             .column_names()
-            .into_iter()
             .map(|name| ColumnMeta {
                 name: CompactString::from(name),
                 data_type: CompactString::new(""),
@@ -121,6 +131,7 @@ impl SqliteSession {
 }
 
 impl DbSession for SqliteSession {
+    /// `rusqlite::InterruptHandle` を利用して、実行中の SQLite クエリへ即座に割り込みを掛けるフックを返す。
     fn cancel_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         let handle = self.conn.get_interrupt_handle();
         Some(Arc::new(move || {
@@ -312,10 +323,15 @@ impl DbSession for SqliteSession {
         let escaped = table_name.replace('"', "\"\"");
         let fk_sql = format!("PRAGMA foreign_key_list(\"{escaped}\")");
         let mut stmt = self.conn.prepare(&fk_sql)?;
-        let mut fk_groups: std::collections::BTreeMap<
-            i64,
-            (String, Vec<String>, Vec<String>, String, String),
-        > = std::collections::BTreeMap::new();
+        struct FkGroup {
+            ref_table: String,
+            from_cols: Vec<String>,
+            to_cols: Vec<String>,
+            on_update: String,
+            on_delete: String,
+        }
+        let mut fk_groups: std::collections::BTreeMap<i64, FkGroup> =
+            std::collections::BTreeMap::new();
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -328,27 +344,34 @@ impl DbSession for SqliteSession {
         })?;
         for r in rows {
             let (id, ref_table, from_col, to_col, on_update, on_delete) = r?;
-            let entry = fk_groups
-                .entry(id)
-                .or_insert_with(|| (ref_table, Vec::new(), Vec::new(), on_update, on_delete));
-            entry.1.push(from_col);
+            let entry = fk_groups.entry(id).or_insert_with(|| FkGroup {
+                ref_table,
+                from_cols: Vec::new(),
+                to_cols: Vec::new(),
+                on_update,
+                on_delete,
+            });
+            entry.from_cols.push(from_col);
             if let Some(tc) = to_col {
-                entry.2.push(tc);
+                entry.to_cols.push(tc);
             }
         }
-        for (id, (ref_table, from_cols, to_cols, on_update, on_delete)) in fk_groups {
-            let ref_desc = if to_cols.is_empty() {
-                format!("REFERENCES {ref_table}")
+        for (id, fk) in fk_groups {
+            let ref_desc = if fk.to_cols.is_empty() {
+                format!("REFERENCES {}", fk.ref_table)
             } else {
                 format!(
-                    "REFERENCES {ref_table}({}) [ON UPDATE {on_update}, ON DELETE {on_delete}]",
-                    to_cols.join(", ")
+                    "REFERENCES {}({}) [ON UPDATE {}, ON DELETE {}]",
+                    fk.ref_table,
+                    fk.to_cols.join(", "),
+                    fk.on_update,
+                    fk.on_delete
                 )
             };
             result.push(ConstraintDetail {
                 name: format!("FK_{table_name}_{id}"),
                 constraint_type: "FOREIGN KEY".to_string(),
-                columns: from_cols.join(", "),
+                columns: fk.from_cols.join(", "),
                 detail: ref_desc,
                 status: "ENABLED".to_string(),
             });
@@ -519,19 +542,19 @@ impl DbSession for SqliteSession {
                     });
                 }
             }
-            if ty_upper == "TABLE" || ty_upper == "VIEW" {
-                if let Ok(cols) = self.list_columns(&owner_label, &name) {
-                    for col in cols {
-                        if col.name.to_ascii_lowercase().contains(&needle) {
-                            hits.push(DbGrepHit {
-                                owner: owner_label.clone(),
-                                object_name: name.clone(),
-                                object_type: ty_upper.clone(),
-                                category: "COLUMN".to_string(),
-                                line_no: None,
-                                matched_text: format!("{}.{} ({})", name, col.name, col.data_type),
-                            });
-                        }
+            if (ty_upper == "TABLE" || ty_upper == "VIEW")
+                && let Ok(cols) = self.list_columns(&owner_label, &name)
+            {
+                for col in cols {
+                    if col.name.to_ascii_lowercase().contains(&needle) {
+                        hits.push(DbGrepHit {
+                            owner: owner_label.clone(),
+                            object_name: name.clone(),
+                            object_type: ty_upper.clone(),
+                            category: "COLUMN".to_string(),
+                            line_no: None,
+                            matched_text: format!("{}.{} ({})", name, col.name, col.data_type),
+                        });
                     }
                 }
             }
@@ -569,6 +592,8 @@ impl DbSession for SqliteSession {
             suffix.push_str(&format!(" ORDER BY {}", order_by.trim()));
         }
 
+        // ROWID 付きの取得クエリがプリペア可能かを検査し、WITHOUT ROWID テーブルやビューには
+        // NULL プレースホルダへフォールバックすることで閲覧専用として安全に開けるようにする
         let rowid_sql = format!("SELECT t.rowid AS _ququ_rowid, t.* FROM {tbl_ident} t{suffix}");
         let fallback_sql = format!("SELECT NULL AS _ququ_rowid, t.* FROM {tbl_ident} t{suffix}");
 
@@ -582,9 +607,8 @@ impl DbSession for SqliteSession {
             let xinfo_sql = format!("PRAGMA table_xinfo(\"{esc}\")");
             let mut set = std::collections::HashSet::new();
             if let Ok(mut xstmt) = self.conn.prepare(&xinfo_sql)
-                && let Ok(xrows) = xstmt.query_map([], |r| {
-                    Ok((r.get::<_, String>(1)?, r.get::<_, i64>(6)?))
-                })
+                && let Ok(xrows) =
+                    xstmt.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(6)?)))
             {
                 for item in xrows.flatten() {
                     if item.1 == 2 || item.1 == 3 {
@@ -598,16 +622,15 @@ impl DbSession for SqliteSession {
         let total_cols = stmt.column_count();
         let mut columns = Vec::with_capacity(total_cols.saturating_sub(1));
         let mut col_editable = Vec::with_capacity(total_cols.saturating_sub(1));
-        for col_name in stmt.column_names().into_iter().skip(1) {
+        for col_name in stmt.column_names().skip(1) {
             let matched = col_details
                 .iter()
                 .find(|d| d.name.eq_ignore_ascii_case(col_name));
-            col_editable.push(use_rowid && !generated_cols.contains(&col_name.to_ascii_lowercase()));
+            col_editable
+                .push(use_rowid && !generated_cols.contains(&col_name.to_ascii_lowercase()));
             columns.push(ColumnMeta {
                 name: CompactString::from(col_name),
-                data_type: CompactString::from(
-                    matched.map(|m| m.data_type.as_str()).unwrap_or(""),
-                ),
+                data_type: CompactString::from(matched.map(|m| m.data_type.as_str()).unwrap_or("")),
                 nullable: matched.is_none_or(|m| m.nullable),
             });
         }
@@ -672,6 +695,7 @@ impl DbSession for SqliteSession {
         if dmls.is_empty() {
             return Ok(0);
         }
+        // 外側トランザクションが未開始なら開始し、バッチ全体を SAVEPOINT で包んで部分反映を防ぐ
         self.ensure_manual_tx()?;
         self.conn
             .execute_batch("SAVEPOINT ququ_grid_apply;")
@@ -810,7 +834,9 @@ mod tests {
         // ロールバックで行が消えること
         sess.rollback().unwrap();
         assert!(!sess.has_uncommitted_changes());
-        let rs = sess.execute_query("SELECT id, name FROM items", 1000).unwrap();
+        let rs = sess
+            .execute_query("SELECT id, name FROM items", 1000)
+            .unwrap();
         assert_eq!(rs.row_count, 0);
 
         // コミットで永続化されること
@@ -818,7 +844,9 @@ mod tests {
             .unwrap();
         sess.commit().unwrap();
         assert!(!sess.has_uncommitted_changes());
-        let rs2 = sess.execute_query("SELECT id, name FROM items", 1000).unwrap();
+        let rs2 = sess
+            .execute_query("SELECT id, name FROM items", 1000)
+            .unwrap();
         assert_eq!(rs2.row_count, 1);
         assert_eq!(rs2.get(0, 0), Some(&CellValue::Int(2)));
     }
@@ -907,8 +935,10 @@ mod tests {
     #[test]
     fn grid_edit_load_apply_and_savepoint_rollback() {
         let mut sess = SqliteSession::open(":memory:").unwrap();
-        sess.execute_ddl("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, price NUMBER(10, 2))")
-            .unwrap();
+        sess.execute_ddl(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, price NUMBER(10, 2))",
+        )
+        .unwrap();
         sess.execute_dml("INSERT INTO items VALUES (1, 'Apple', 100)")
             .unwrap();
         sess.execute_dml("INSERT INTO items VALUES (2, 'Banana', 200)")
@@ -978,11 +1008,17 @@ mod tests {
         .unwrap();
 
         let idxs = sess.list_indexes("main", "parent").unwrap();
-        assert!(idxs.iter().any(|i| i.name == "idx_parent_code" && i.columns == "code"));
+        assert!(
+            idxs.iter()
+                .any(|i| i.name == "idx_parent_code" && i.columns == "code")
+        );
 
         let cons = sess.list_constraints("main", "child").unwrap();
         assert!(cons.iter().any(|c| c.constraint_type == "PRIMARY KEY"));
-        assert!(cons.iter().any(|c| c.constraint_type == "FOREIGN KEY" && c.columns == "parent_id"));
+        assert!(
+            cons.iter()
+                .any(|c| c.constraint_type == "FOREIGN KEY" && c.columns == "parent_id")
+        );
 
         let rcons = sess.list_referencing_constraints("main", "parent").unwrap();
         assert_eq!(rcons.len(), 1);
@@ -1002,15 +1038,23 @@ mod tests {
 
         // DB 内 Grep（テーブル・カラム・トリガソース横断検索）
         let hits = sess.grep_database("main", "parent_id").unwrap();
-        assert!(hits.iter().any(|h| h.category == "COLUMN" && h.object_name == "child"));
-        assert!(hits.iter().any(|h| h.category == "SOURCE" && h.object_name == "child"));
+        assert!(
+            hits.iter()
+                .any(|h| h.category == "COLUMN" && h.object_name == "child")
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.category == "SOURCE" && h.object_name == "child")
+        );
 
         // 生成列（VIRTUAL column）の自動読み取り専用判定
         sess.execute_ddl(
             "CREATE TABLE calc (id INTEGER PRIMARY KEY, price INTEGER, total INTEGER GENERATED ALWAYS AS (price * 2) VIRTUAL)",
         )
         .unwrap();
-        let calc_tbl = sess.load_table_for_edit("main", "calc", "", "", 50).unwrap();
+        let calc_tbl = sess
+            .load_table_for_edit("main", "calc", "", "", 50)
+            .unwrap();
         assert!(calc_tbl.is_col_editable(0));
         assert!(calc_tbl.is_col_editable(1));
         assert!(!calc_tbl.is_col_editable(2));
@@ -1018,7 +1062,170 @@ mod tests {
         // キャンセルフラグによるフェッチ中断確認
         let flag = Arc::new(AtomicBool::new(true));
         sess.set_cancel_flag(flag);
-        sess.execute_dml("INSERT INTO parent VALUES (1, 'A')").unwrap();
+        sess.execute_dml("INSERT INTO parent VALUES (1, 'A')")
+            .unwrap();
         assert!(sess.execute_query("SELECT * FROM parent", 100).is_err());
+    }
+
+    #[test]
+    fn explain_plan_formats_tree_and_handles_trailing_semicolon() {
+        let mut sess = SqliteSession::open(":memory:").unwrap();
+        sess.execute_ddl(
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, total INTEGER);
+             CREATE INDEX idx_orders_user ON orders(user_id);",
+        )
+        .unwrap();
+
+        let plan = sess
+            .explain_plan(
+                "SELECT * FROM orders WHERE user_id IN (SELECT id FROM orders WHERE total > 100);",
+            )
+            .unwrap();
+        assert!(plan.starts_with("QUERY PLAN (SQLite EXPLAIN QUERY PLAN)"));
+        assert!(plan.contains("|-- ["));
+        assert!(plan.contains("orders"));
+    }
+
+    #[test]
+    fn grep_database_searches_objects_sources_columns_and_ignores_blank_keyword() {
+        let mut sess = SqliteSession::open(":memory:").unwrap();
+        sess.execute_ddl(
+            "CREATE TABLE customer_accounts (acct_id INTEGER PRIMARY KEY, balance INTEGER);
+             CREATE VIEW v_active_accounts AS SELECT acct_id, balance FROM customer_accounts WHERE balance > 0;
+             CREATE TRIGGER trg_acct_audit AFTER INSERT ON customer_accounts BEGIN SELECT NEW.balance; END;",
+        )
+        .unwrap();
+
+        // 空文字や空白のみのキーワードは空配列を返す
+        assert!(sess.grep_database("main", "").unwrap().is_empty());
+        assert!(sess.grep_database("main", "   ").unwrap().is_empty());
+
+        // 大文字小文字を区別せず OBJECT / SOURCE / COLUMN がヒットする
+        let hits = sess.grep_database("", "BALANCE").unwrap();
+        assert!(
+            hits.iter()
+                .any(|h| h.category == "COLUMN" && h.object_name == "customer_accounts")
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.category == "SOURCE" && h.object_name == "v_active_accounts")
+        );
+        assert!(hits.iter().any(|h| h.category == "SOURCE"
+            && h.object_name == "trg_acct_audit"
+            && h.line_no.is_some()));
+        assert!(hits.iter().all(|h| h.owner == "main"));
+
+        let obj_hits = sess.grep_database("main", "v_active").unwrap();
+        assert!(
+            obj_hits
+                .iter()
+                .any(|h| h.category == "OBJECT" && h.object_type == "VIEW")
+        );
+    }
+
+    #[test]
+    fn get_ddl_returns_object_definitions_and_missing_fallback() {
+        let mut sess = SqliteSession::open(":memory:").unwrap();
+        sess.execute_ddl(
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT);
+             CREATE VIEW v_products AS SELECT id, title FROM products;",
+        )
+        .unwrap();
+
+        let tbl_ddl = sess
+            .get_ddl("main", &ObjectType::Table, "products")
+            .unwrap();
+        assert!(tbl_ddl.contains("CREATE TABLE products"));
+
+        let view_ddl = sess
+            .get_ddl("main", &ObjectType::View, "v_products")
+            .unwrap();
+        assert!(view_ddl.contains("CREATE VIEW v_products"));
+
+        let missing = sess
+            .get_ddl("main", &ObjectType::Table, "no_such_table")
+            .unwrap();
+        assert!(missing.contains("DDL が見つかりません: no_such_table"));
+    }
+
+    #[test]
+    fn generated_columns_virtual_and_stored_have_editable_false() {
+        let mut sess = SqliteSession::open(":memory:").unwrap();
+        sess.execute_ddl(
+            "CREATE TABLE invoice_lines (
+                id INTEGER PRIMARY KEY,
+                qty INTEGER,
+                unit_price INTEGER,
+                virt_amount INTEGER GENERATED ALWAYS AS (qty * unit_price) VIRTUAL,
+                stored_tax INTEGER GENERATED ALWAYS AS (qty * unit_price / 10) STORED
+            )",
+        )
+        .unwrap();
+
+        let tbl = sess
+            .load_table_for_edit("main", "invoice_lines", "", "", 50)
+            .unwrap();
+        assert_eq!(tbl.columns.len(), 5);
+        assert!(tbl.is_col_editable(0));
+        assert!(tbl.is_col_editable(1));
+        assert!(tbl.is_col_editable(2));
+        // VIRTUAL・STORED ともに生成列は読み取り専用（editable == false）になる
+        assert!(!tbl.is_col_editable(3));
+        assert!(!tbl.is_col_editable(4));
+    }
+
+    #[test]
+    fn fetch_more_handles_offsets_beyond_end_and_unlimited_limit() {
+        let mut sess = SqliteSession::open(":memory:").unwrap();
+        sess.execute_ddl("CREATE TABLE seq_t (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        for i in 1..=7 {
+            sess.execute_dml(&format!("INSERT INTO seq_t VALUES ({i})"))
+                .unwrap();
+        }
+        sess.commit().unwrap();
+
+        let sql = "SELECT id FROM seq_t ORDER BY id";
+        let page1 = sess.execute_query(sql, 3).unwrap();
+        assert_eq!(page1.row_count, 3);
+        assert!(page1.has_more);
+
+        // offset = 3, limit = 0 は残り全件を取得する
+        let rest = sess.fetch_more(sql, 3, 0).unwrap();
+        assert_eq!(rest.row_count, 4);
+        assert!(!rest.has_more);
+        assert_eq!(rest.get(0, 0), Some(&CellValue::Int(4)));
+        assert_eq!(rest.get(3, 0), Some(&CellValue::Int(7)));
+
+        // 総行数を超える offset 指定では空結果が返る
+        let beyond = sess.fetch_more(sql, 99, 10).unwrap();
+        assert_eq!(beyond.row_count, 0);
+        assert!(!beyond.has_more);
+    }
+
+    #[test]
+    fn load_table_for_edit_falls_back_to_readonly_for_views_and_empty_dml_batch() {
+        let mut sess = SqliteSession::open(":memory:").unwrap();
+        sess.execute_ddl(
+            "CREATE TABLE base_t (id INTEGER PRIMARY KEY, name TEXT);
+             CREATE VIEW v_base AS SELECT id, name FROM base_t;",
+        )
+        .unwrap();
+        sess.execute_dml("INSERT INTO base_t VALUES (1, 'ok')")
+            .unwrap();
+        sess.commit().unwrap();
+
+        // ビューには rowid が無いため全列 editable == false・row_keys[0] == None で安全に開ける
+        let view_tbl = sess
+            .load_table_for_edit("main", "v_base", "", "", 50)
+            .unwrap();
+        assert_eq!(view_tbl.result.row_count, 1);
+        assert!(!view_tbl.is_col_editable(0));
+        assert!(!view_tbl.is_col_editable(1));
+        assert!(!view_tbl.all_rows_editable());
+
+        // 空の DML バッチはトランザクション汚さず 0 を返す
+        assert_eq!(sess.apply_dml_batch(&[]).unwrap(), 0);
+        assert!(!sess.has_uncommitted_changes());
     }
 }

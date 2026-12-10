@@ -4,7 +4,7 @@ use crate::state::{AppAction, ConfirmAction, ConfirmModal, UiState};
 use crate::theme::{AppTheme, env_color, parse_hex_color};
 use egui::{Align, Color32, RichText, Stroke, Ui};
 use ququ_core::{
-    ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, OracleConnectMode,
+    ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, OracleConnectMode, SslMode,
     find_tnsnames_path, parse_tnsnames,
 };
 use std::fs;
@@ -37,6 +37,7 @@ pub fn render_login_dialog(
             });
         });
 
+    // ダイアログが閉じられた場合、入力中のパスワード文字列をメモリ上から即座に消去する
     if !open {
         state.login_dialog.open = false;
         state.login_dialog.password_input.clear();
@@ -86,12 +87,10 @@ fn render_profile_list_column(ui: &mut Ui, state: &mut UiState) {
                         .cloned()
                         .collect();
 
-                    let header_text = RichText::new(format!(
-                        "⚠ 本番環境 ({}件) - 接続注意",
-                        prod_profiles.len()
-                    ))
-                    .color(prod_color)
-                    .strong();
+                    let header_text =
+                        RichText::new(format!("⚠ 本番環境 ({}件) - 接続注意", prod_profiles.len()))
+                            .color(prod_color)
+                            .strong();
 
                     let collapsing = egui::CollapsingHeader::new(header_text)
                         .id_salt("prod_section_header")
@@ -137,7 +136,11 @@ fn render_tier_group(ui: &mut Ui, state: &mut UiState, tier: EnvironmentTier) {
                         .color(Color32::WHITE),
                 );
             });
-        ui.label(RichText::new(format!("({}件)", items.len())).small().color(Color32::GRAY));
+        ui.label(
+            RichText::new(format!("({}件)", items.len()))
+                .small()
+                .color(Color32::GRAY),
+        );
     });
 
     for prof in &items {
@@ -168,11 +171,7 @@ fn render_profile_row(ui: &mut Ui, state: &mut UiState, prof: &ConnectionProfile
 }
 
 /// 右列：選択中プロファイルの接続実行画面（または編集フォーム）を描画する。
-fn render_profile_detail_column(
-    ui: &mut Ui,
-    state: &mut UiState,
-    actions: &mut Vec<AppAction>,
-) {
+fn render_profile_detail_column(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<AppAction>) {
     if state.login_dialog.editing_profile.is_some() {
         render_profile_editor(ui, state, actions);
         return;
@@ -248,7 +247,7 @@ fn render_profile_detail_column(
 
     ui.add_space(8.0);
 
-    if prof.db_type == DbType::Oracle {
+    if prof.db_type.requires_password() {
         ui.label("パスワード（接続時都度入力・ディスク保存なし）:");
         let pw_resp = ui.add(
             egui::TextEdit::singleline(&mut state.login_dialog.password_input)
@@ -295,8 +294,11 @@ fn render_profile_detail_column(
 }
 
 /// 接続要求アクションを発行し、入力中パスワードをムーブ後に消去する。
+///
+/// パスワードは一切ディスクへ保存せず、`std::mem::take` で `login_dialog.password_input` から
+/// 取り出した上で `ConnectCredentials` 経由で一時的にバックグラウンドワーカーへ渡す。
 fn trigger_connect(state: &mut UiState, prof: &ConnectionProfile, actions: &mut Vec<AppAction>) {
-    let pw = if prof.db_type == DbType::Oracle {
+    let pw = if prof.db_type.requires_password() {
         Some(std::mem::take(&mut state.login_dialog.password_input))
     } else {
         None
@@ -355,12 +357,24 @@ fn render_profile_editor(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<App
                     ui.end_row();
 
                     ui.label("DB種別:");
+                    let prev_db_type = edit.db_type;
                     egui::ComboBox::from_id_salt("edit_dbtype_combo")
                         .selected_text(edit.db_type.label())
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut edit.db_type, DbType::Oracle, "Oracle");
-                            ui.selectable_value(&mut edit.db_type, DbType::Sqlite, "SQLite");
+                            for &dt in DbType::all() {
+                                ui.selectable_value(&mut edit.db_type, dt, dt.label());
+                            }
                         });
+                    if edit.db_type != prev_db_type {
+                        edit.port = edit.db_type.default_port();
+                        if edit.database.trim().is_empty() {
+                            edit.database = match edit.db_type {
+                                DbType::Postgres => "postgres".to_string(),
+                                DbType::Mssql => "master".to_string(),
+                                _ => String::new(),
+                            };
+                        }
+                    }
                     ui.end_row();
 
                     match edit.db_type {
@@ -479,6 +493,62 @@ fn render_profile_editor(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<App
                             ui.text_edit_singleline(&mut edit.username);
                             ui.end_row();
                         }
+                        DbType::Postgres | DbType::Mysql | DbType::Mssql => {
+                            ui.label("ホスト:");
+                            ui.text_edit_singleline(&mut edit.host);
+                            ui.end_row();
+
+                            ui.label("ポート:");
+                            let mut port_str = edit.port.to_string();
+                            if ui.text_edit_singleline(&mut port_str).changed()
+                                && let Ok(p) = port_str.trim().parse::<u16>()
+                            {
+                                edit.port = p;
+                            }
+                            ui.end_row();
+
+                            if edit.db_type == DbType::Mssql {
+                                ui.label("インスタンス名:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut edit.instance_name)
+                                        .hint_text("任意 (省略時はホスト:ポート)"),
+                                );
+                                ui.end_row();
+                            }
+
+                            ui.label("データベース名:");
+                            ui.text_edit_singleline(&mut edit.database);
+                            ui.end_row();
+
+                            ui.label("ユーザー名:");
+                            ui.text_edit_singleline(&mut edit.username);
+                            ui.end_row();
+
+                            ui.label("SSL モード:");
+                            egui::ComboBox::from_id_salt("edit_ssl_mode_combo")
+                                .selected_text(edit.ssl_mode.label())
+                                .show_ui(ui, |ui| {
+                                    for &mode in SslMode::all() {
+                                        ui.selectable_value(&mut edit.ssl_mode, mode, mode.label());
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("証明書検証:");
+                            ui.checkbox(
+                                &mut edit.trust_server_certificate,
+                                "自己署名証明書を許可する (検証環境向け)",
+                            );
+                            ui.end_row();
+
+                            ui.label("");
+                            ui.label(
+                                RichText::new("※ 接続ドライバは Phase 5 以降で実装予定（共通設定のみ先行保存可能）")
+                                    .small()
+                                    .color(Color32::GRAY),
+                            );
+                            ui.end_row();
+                        }
                     }
 
                     ui.label("識別カラー:");
@@ -564,7 +634,7 @@ pub fn render_confirm_modal(
         .resizable(false)
         .default_width(460.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .frame(egui::Frame::window(&ctx.style()).stroke(Stroke::new(2.0_f32, accent)))
+        .frame(egui::Frame::window(&ctx.global_style()).stroke(Stroke::new(2.0_f32, accent)))
         .show(ctx, |ui| {
             ui.label(RichText::new(&modal.message).strong());
 
@@ -698,6 +768,9 @@ pub fn open_disconnect_confirm(state: &mut UiState) {
 }
 
 /// アプリ全体設定ダイアログを開き、キャンセル時の復元用バックアップを保存する。
+///
+/// 編集中の設定は `state.config` へ直接反映されるため（フォントサイズやダークテーマ等の
+/// ライブプレビュー対応）、キャンセル時に元の状態へ巻き戻せるよう開き際にスナップショットを取る。
 pub fn open_settings_dialog(state: &mut UiState) {
     if !state.settings_dialog.open {
         state.settings_dialog.backup = Some(state.config.clone());
@@ -965,6 +1038,7 @@ pub fn render_settings_dialog(
         });
 
     if save_clicked {
+        // 保存確定時はバックアップを破棄し、本番展開初期状態や TNS キャッシュを再評価する
         state.login_dialog.production_expanded = !state.config.collapse_production_connections;
         state.login_dialog.tns_loaded = false;
         state.settings_dialog.backup = None;
@@ -972,6 +1046,7 @@ pub fn render_settings_dialog(
         actions.push(AppAction::SaveConfig);
         state.status_notice = Some("設定を保存しました。".to_string());
     } else if cancel_clicked || !open {
+        // キャンセル・Esc・×ボタンで閉じた場合は編集前スナップショットへロールバックする
         if let Some(prev) = state.settings_dialog.backup.take() {
             state.config = prev;
         }
@@ -1038,7 +1113,11 @@ pub fn render_version_dialog(ctx: &egui::Context, state: &mut UiState) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.heading("QuQuSQL");
-            ui.label(RichText::new("Quick Query SQL Tools").small().color(Color32::GRAY));
+            ui.label(
+                RichText::new("Quick Query SQL Tools")
+                    .small()
+                    .color(Color32::GRAY),
+            );
             ui.separator();
 
             egui::Grid::new("version_info_grid")
@@ -1047,6 +1126,10 @@ pub fn render_version_dialog(ctx: &egui::Context, state: &mut UiState) {
                 .show(ui, |ui| {
                     ui.label("バージョン:");
                     ui.label(RichText::new(format!("v{}", state.app_version)).strong());
+                    ui.end_row();
+
+                    ui.label("ライセンス:");
+                    ui.label("GPL-3.0-or-later");
                     ui.end_row();
 
                     ui.label("対応 RDBMS:");
@@ -1060,7 +1143,8 @@ pub fn render_version_dialog(ctx: &egui::Context, state: &mut UiState) {
 
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("閉じる").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if ui.button("閉じる").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
                     state.show_version_dialog = false;
                 }
             });
@@ -1164,19 +1248,20 @@ pub fn render_bind_dialog(ctx: &egui::Context, state: &mut UiState) -> Option<Bi
         });
 
     if execute_clicked {
-        let dialect = match state
+        // 接続先 DB の SQL 方言に合わせて日付・文字列・数値リテラルへ展開し、
+        // 次回入力時の利便性のために入力値を変数名（小文字正規化）キーで記憶する
+        let dialect = state
             .active_profile
             .as_ref()
-            .map(|p| p.db_type)
-            .unwrap_or(ququ_core::DbType::Sqlite)
-        {
-            ququ_core::DbType::Oracle => ququ_core::SqlDialect::Oracle,
-            ququ_core::DbType::Sqlite => ququ_core::SqlDialect::Sqlite,
-        };
+            .map(|p| p.db_type.to_dialect())
+            .unwrap_or(ququ_core::SqlDialect::Sqlite);
         let mut map = std::collections::HashMap::new();
         for (name, val) in &state.bind_dialog.vars {
             let key = name.to_ascii_lowercase();
-            state.bind_dialog.last_values.insert(key.clone(), val.clone());
+            state
+                .bind_dialog
+                .last_values
+                .insert(key.clone(), val.clone());
             map.insert(key, val.clone());
         }
         state.bind_dialog.open = false;

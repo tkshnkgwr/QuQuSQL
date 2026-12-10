@@ -8,6 +8,36 @@
 
 ---
 
+## [0.1.1-beta] - 2026-12-10
+
+### Added (Phase 5-0: マルチ DBMS 共通基盤整備 ＆ CI/品質整備)
+- **`ququ-core` 方言抽象化・接続設定拡張**:
+  - `DbType` / `SqlDialect` に `Postgres` / `Mysql` / `Mssql` を追加し、5 方言（SQLite / Oracle / PostgreSQL / MySQL / SQL Server）対応と `to_dialect()` / `default_port()` / `requires_password()` / `is_file_based()` を集約。
+  - `ConnectionProfile` へ `database` / `ssl_mode`（`SslMode`） / `trust_server_certificate` / `instance_name` を `#[serde(default)]` 付きで後方互換拡張。
+  - `ququ-core::export`（`quote_identifier` / `format_sql_literal`）を 5 方言対応へ拡張。
+- **`ququ-sql` / `ququ-ui` の 5 方言対応**:
+  - `ququ-sql::dml_gen` のプレースホルダ・`ctid` / `ROWID` / PK 行識別を 5 方言対応へ拡張。
+  - `ququ-ui` の接続設定ダイアログ動的フォーム切替（SQLite / Oracle / PostgreSQL / MySQL / SQL Server）と実行ログのエラー行ジャンプパーサを 5 方言対応へ拡張。
+- **リポジトリ基盤・テスト・RustDoc 拡充**:
+  - `.github/workflows/ci.yml`（`fmt` / `clippy` / `doc --document-private-items` / `test`）および `.gitattributes` を新設。
+  - 全クレートの単体テスト（計 103 件）・Doctest（計 38 件）・RustDoc コメント（`#![warn(missing_docs)]` 100% 網羅）を拡充。
+
+### Changed (依存クレート最新化・日英ドキュメント分離・リファクタリング)
+- **依存クレート最新化 (`Cargo.toml`)**:
+  - ワークスペース依存を最新安定版へ更新（`egui` / `eframe` / `egui_extras` `0.38`、`rusqlite` `0.43`、`toml` `1.2`、`directories` `6`、`rfd` `0.18` 等）、および `rust-version = "1.85"` 等のメタデータ整備。
+- **日英ドキュメント分離整備 (`README.md`, `README_JA.md`, `Docs/en/`, `Docs/ja/`)**:
+  - ルート `README.md`（英語）と `README_JA.md`（日本語）を分離し、`Docs/` 配下を `Docs/en/` と `Docs/ja/` へ全面分離（言語ハブ `Docs/README.md` を追加）。
+- **構造改善 (`ququ-ui`)**:
+  - `grid.rs`（6 ファイル）および `layout.rs`（4 ファイル）を機能別サブモジュールへ分割し、`#[allow(clippy::too_many_arguments)]` を全廃。
+
+### Fixed (安全性・境界チェック)
+- **UTF-8 / スライス境界ガードの強化**:
+  - `parse_hex_color` (`theme.rs`)・`format_iso_datetime_into` (`value.rs`) の非 ASCII 混在によるスライス境界パニックを防止。
+  - `editor.rs` の `find_matching_paren_pair`・`offset_to_line_col`（MSRV 1.85 互換 `floor_char_boundary`）・`clamp_char_range` により境界外スライスを防止。
+  - `spec_export.rs` の ZIP ヘッダ長キャストを `u16::try_from` で安全化。
+
+---
+
 ## [0.1.0-beta] - 2026-12-02
 
 ### Added (Phase 4: 運用強化・拡張 — 全計画フェーズ完了・ベータ版リリース)

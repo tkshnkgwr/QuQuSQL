@@ -99,7 +99,35 @@ impl LineEnding {
 
 /// バイト列から文字コード（UTF-8 BOM / UTF-8 / Shift_JIS / EUC-JP）と改行コードを自動判別し、
 /// エディタ内部表現（LF 統一の UTF-8 文字列）へデコードする。
-pub fn detect_and_decode_text(bytes: &[u8], fallback_eol: &str) -> (String, TextEncoding, LineEnding) {
+///
+/// # 引数
+/// - `bytes`: ファイル等から読み込んだ生バイト列
+/// - `fallback_eol`: 改行文字を 1 つも含まない入力時に採用する既定改行コード ID（`"crlf"` / `"lf"` / `"cr"`）
+///
+/// # 戻り値
+/// `(LF 正規化済みテキスト, 判別された文字コード, 判別された改行コード)` のタプル。
+///
+/// # 判別アルゴリズム
+/// 1. 先頭 3 バイトが UTF-8 BOM (`EF BB BF`) なら [`TextEncoding::Utf8Bom`] として BOM を除去してデコードします。
+/// 2. 厳密な UTF-8 として妥当なら [`TextEncoding::Utf8`] と判定します。
+/// 3. それ以外は Shift_JIS と EUC-JP の双方でデコードを試み、エラーのない方を優先、
+///    両者同条件なら日本語文字らしさスコア（ひらがな・カタカナ・常用漢字の出現と制御文字・置換文字の減点）で判定します。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::{LineEnding, TextEncoding, detect_and_decode_text, encode_text};
+///
+/// let bytes = encode_text("SELECT 'あいう';\n", TextEncoding::ShiftJis, LineEnding::CrLf);
+/// let (text, enc, eol) = detect_and_decode_text(&bytes, "lf");
+/// assert_eq!(text, "SELECT 'あいう';\n");
+/// assert_eq!(enc, TextEncoding::ShiftJis);
+/// assert_eq!(eol, LineEnding::CrLf);
+/// ```
+pub fn detect_and_decode_text(
+    bytes: &[u8],
+    fallback_eol: &str,
+) -> (String, TextEncoding, LineEnding) {
     let (raw, encoding) = if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         (
             String::from_utf8_lossy(stripped).into_owned(),
@@ -142,6 +170,25 @@ pub fn detect_and_decode_text(bytes: &[u8], fallback_eol: &str) -> (String, Text
 }
 
 /// 指定した文字コード・改行コードでテキストをバイト列へエンコードする。
+///
+/// 入力文字列中の改行（`\r\n` / `\r` / `\n`）はいったん LF に正規化した上で `line_ending` に統一されます。
+///
+/// # 引数
+/// - `text`: エンコード対象の UTF-8 文字列
+/// - `encoding`: 出力文字コード
+/// - `line_ending`: 出力改行コード
+///
+/// # 戻り値
+/// エンコードされたバイト列（[`TextEncoding::Utf8Bom`] の場合は先頭に UTF-8 BOM を付与）。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::{LineEnding, TextEncoding, encode_text};
+///
+/// let bytes = encode_text("a\nb", TextEncoding::Utf8Bom, LineEnding::CrLf);
+/// assert_eq!(bytes, b"\xEF\xBB\xBFa\r\nb");
+/// ```
 pub fn encode_text(text: &str, encoding: TextEncoding, line_ending: LineEnding) -> Vec<u8> {
     let lf_only = text.replace("\r\n", "\n").replace('\r', "\n");
     let converted = match line_ending {
@@ -211,5 +258,35 @@ mod tests {
         assert_eq!(enc_bom, TextEncoding::Utf8Bom);
         assert_eq!(eol_bom, LineEnding::Cr);
         assert_eq!(dec_bom, sample);
+    }
+
+    #[test]
+    fn handles_empty_bytes_fallback_eol_and_encoding_ids() {
+        let (empty_text, enc, eol) = detect_and_decode_text(b"", "lf");
+        assert_eq!(empty_text, "");
+        assert_eq!(enc, TextEncoding::Utf8);
+        assert_eq!(eol, LineEnding::Lf);
+
+        let (no_eol, enc2, eol2) = detect_and_decode_text(b"SELECT 1", "cr");
+        assert_eq!(no_eol, "SELECT 1");
+        assert_eq!(enc2, TextEncoding::Utf8);
+        assert_eq!(eol2, LineEnding::Cr);
+
+        // BOM 付きだが途中に不正 UTF-8 バイト列を含む場合でも損失変換でパニックしない
+        let (lossy, enc3, _) = detect_and_decode_text(b"\xEF\xBB\xBFabc\xFF", "crlf");
+        assert_eq!(enc3, TextEncoding::Utf8Bom);
+        assert!(lossy.starts_with("abc"));
+
+        // ID 変換の表記揺れ
+        assert_eq!(TextEncoding::from_id("CP932"), TextEncoding::ShiftJis);
+        assert_eq!(TextEncoding::from_id("euc_jp"), TextEncoding::EucJp);
+        assert_eq!(TextEncoding::from_id("utf8-bom"), TextEncoding::Utf8Bom);
+        assert_eq!(TextEncoding::from_id("unknown"), TextEncoding::Utf8);
+        assert_eq!(TextEncoding::all().len(), 4);
+
+        assert_eq!(LineEnding::from_id("LF"), LineEnding::Lf);
+        assert_eq!(LineEnding::from_id("cr"), LineEnding::Cr);
+        assert_eq!(LineEnding::from_id("other"), LineEnding::CrLf);
+        assert_eq!(LineEnding::all().len(), 3);
     }
 }

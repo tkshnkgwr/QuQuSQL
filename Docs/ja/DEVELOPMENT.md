@@ -32,7 +32,7 @@ cd QuQuSQL
 | :--- | :--- | :--- |
 | **日常の開発・デバッグ起動** | `cargo run -p ququ-app` | 自前コードは高速インクリメンタルビルド、外部 GUI 依存はフル最適化で 60 FPS 維持 |
 | **リリース最適化での動作確認** | `cargo run -p ququ-app --release` | LTO・最大最適化を適用した本番相当の起動速度・メモリ消費を検証 |
-| **配布用単一 EXE のビルド** | `cargo build -p ququ-app --release` | `target/release/ququ-app.exe`（単一バイナリ）を出力 |
+| **配布用単一 EXE のビルド** | `cargo build -p ququ-app --release` | `target/release/QuQuSQL.exe`（単一バイナリ）を出力 |
 | **全クレートの型・警告チェック** | `cargo clippy --workspace --all-targets` | 未使用コード・非効率なアロケーション等を検出 |
 | **フォーマット統一** | `cargo fmt --all` | プロジェクト全体のコードスタイルを統一 |
 
@@ -70,4 +70,4 @@ strip = true
 3. **非同期・キャンセル安全性**:
    - 長時間実行されうるクエリやメタデータ取得は必ずキャンセル可能にし、UI スレッドを絶対にブロックしない。
 4. **ドキュメント同期**:
-   - 機能追加・仕様変更時は `Docs/` 配下の関連仕様書および `Docs/CHANGELOG.md` を合わせて更新する。
+   - 機能追加・仕様変更時は `Docs/ja/`（および英語版 `Docs/en/`）配下の関連仕様書と `Docs/ja/CHANGELOG.md` を合わせて更新する。

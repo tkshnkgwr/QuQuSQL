@@ -9,13 +9,21 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// 各 RDBMS ドライバが実装する統一セッションインターフェース。
+///
+/// 実装側は原則として自動コミットを無効化（手動トランザクションを維持）し、
+/// ユーザーの明示的な [`DbSession::commit`] / [`DbSession::rollback`] 操作でのみ変更を確定・破棄します。
 pub trait DbSession: Send {
     /// クエリ実行中の中断用フック（SQLite の `InterruptHandle` 等）を返す。
+    ///
+    /// UI からのキャンセル要求時に [`DbSession::set_cancel_flag`] によるポーリング停止と併用され、
+    /// ドライバ側のブロッキング I/O や実行中ステートメントを即座に割り込みます。
     fn cancel_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         None
     }
 
     /// フェッチループ等で参照するキャンセルフラグを設定する。
+    ///
+    /// ワーカーはコマンド開始時に `false` へリセットし、キャンセル要求時に `true` を書き込みます。
     fn set_cancel_flag(&mut self, _flag: Arc<AtomicBool>) {}
 
     /// SELECT 等の参照系クエリを実行し、最大 `fetch_limit` 件（0 なら全件）を返す。
@@ -80,6 +88,9 @@ pub trait DbSession: Send {
         Ok(Vec::new())
     }
     /// OSqlGrid 直接編集向けにテーブルデータと行識別キー（ROWID 等）を取得する。
+    ///
+    /// ビューや ROWID 非対応テーブルなど行識別キーを取得できない場合でもエラーにせず、
+    /// `row_keys` や `col_editable` を適切に読み取り専用として返却することが期待されます。
     fn load_table_for_edit(
         &mut self,
         owner: &str,
@@ -89,6 +100,9 @@ pub trait DbSession: Send {
         fetch_limit: usize,
     ) -> Result<ququ_core::EditableTableData>;
     /// パラメータ化 DML バッチを SAVEPOINT 保護下で適用し、合計影響行数を返す（自動 COMMIT しない）。
+    ///
+    /// バッチ途中で SQL エラーや `expect_one_row` 整合性違反が発生した場合は、
+    /// バッチ開始時の SAVEPOINT へロールバックして部分適用を防止する必要があります。
     fn apply_dml_batch(&mut self, dmls: &[ququ_core::ParameterizedDml]) -> Result<usize>;
     /// 接続先を表す表示用情報文字列を返す。
     fn db_info(&self) -> String;

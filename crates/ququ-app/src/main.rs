@@ -1,9 +1,15 @@
 //! QuQuSQL デスクトップアプリケーションのエントリポイント。
 //!
-//! `mimalloc` アロケータ、Windows 日本語フォント読込、`eframe` (`glow`) 起動、
-//! および UI 層（`ququ-ui`）と非同期 DB ワーカー（`ququ-db`）間のイベント連携を担当します。
+//! 以下の責務を担い、純粋 UI 層（`ququ-ui`）とバックグラウンド DB ワーカー（`ququ-db`）を仲介します。
+//! - `mimalloc` グローバルアロケータおよび Windows 標準日本語フォントの初期化
+//! - `eframe`（`glow` レンダラー）によるメインウィンドウ構築・位置/サイズ復元と画面外ガード
+//! - `UnifiedDbFactory` を通じた SQLite / Oracle 統一接続および非同期 [`DbEvent`] の UI 状態反映
+//! - [`AppAction`] のバックグラウンドコマンド・ファイル/履歴永続化へのディスパッチ
+//! - 未コミット変更・未保存 SQL タブが存在する状態での安全な終了確認ガード
+//! - SQL 実行履歴データベース（`query_history.sqlite`）の読み書き
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![warn(missing_docs)]
 
 use anyhow::Result;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
@@ -29,6 +35,9 @@ use std::sync::Arc;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// SQLite / Oracle 両対応の統一セッションファクトリ。
+///
+/// バックグラウンドの [`DbWorker`] スレッド内から呼び出され、
+/// 接続プロファイルの [`DbType`] に応じた具象 [`DbSession`] を生成します。
 struct UnifiedDbFactory;
 
 impl DbSessionFactory for UnifiedDbFactory {
@@ -45,22 +54,45 @@ impl DbSessionFactory for UnifiedDbFactory {
                 credentials,
                 tns_admin_override,
             )?)),
+            // PostgreSQL / MySQL / SQL Server は設計定義のみ先行しており、将来フェーズでドライバを追加予定
+            DbType::Postgres | DbType::Mysql | DbType::Mssql => {
+                anyhow::bail!(
+                    "{} 接続ドライバは将来のフェーズで実装予定です（Docs/MULTI_DBMS_ROADMAP.md 参照）",
+                    profile.db_type.label()
+                )
+            }
         }
     }
 }
 
 /// アプリケーション全体の実行時コンテキスト。
+///
+/// `eframe::App` トレイトを実装し、UI 状態・バックグラウンド DB ワーカー・
+/// スクリプト実行中フラグやテーマ変更検知用の前回キーを保持します。
 struct QuQuApp {
+    /// UI レイヤ全体で共有する状態モデル
     state: UiState,
+    /// 専用スレッドで DB I/O を処理するバックグラウンドワーカー
     worker: DbWorker,
+    /// 接続完了イベント到着時に `active_profile` へ確定反映するための一時保持プロファイル
     pending_profile: Option<ConnectionProfile>,
+    /// テーマ再適用が必要かを判定する直近フレームの `(dark_mode, theme_name)`
     last_theme_key: (bool, String),
+    /// 複数文スクリプト実行中フラグ（個別ステートメント完了のたびに `busy` を解除しないための制御用）
     script_running: bool,
+    /// 起動直後のモニタ解像度ベース画面外ガードを 1 回だけ適用済みか
     position_guard_checked: bool,
 }
 
 impl QuQuApp {
     /// 設定・接続プロファイルを読み込み、DB ワーカーを起動して初期化する。
+    ///
+    /// 初期化順序:
+    /// 1. Windows 日本語フォントを優先順で登録（文字化け・豆腐防止）
+    /// 2. `config.toml` / `window.toml` / `connections.toml` を復元
+    /// 3. ダーク/ライトおよび外部カスタムテーマを `egui::Context` へ適用
+    /// 4. `request_repaint` コールバック付きで `DbWorker` を起動
+    /// 5. 永続化済みの `query_history.sqlite` から最新 500 件をメモリへ展開
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_japanese_fonts(&cc.egui_ctx);
 
@@ -106,6 +138,9 @@ impl QuQuApp {
     }
 
     /// 実行履歴（`query_history.sqlite`）への保存および自動ログファイル追記を実行する。
+    ///
+    /// メモリ上の `state.query_history` は先頭挿入のうえ最新 500 件に制限し、
+    /// 長時間運用時の UI 描画コスト・メモリ膨張を防止する。
     fn persist_history_and_log(
         &mut self,
         sql: &str,
@@ -154,6 +189,10 @@ impl QuQuApp {
     }
 
     /// バックグラウンド DB ワーカーから届いたイベントを処理し UI 状態へ反映する。
+    ///
+    /// 1 フレーム内でキューに溜まっているすべてのイベントをドレインする。
+    /// `script_running` 中は各文ごとの `QueryFinished` / `Error` で `busy` を落とさず、
+    /// 最終的な `ScriptFinished` 到着時に初めて `busy = false` へ戻す。
     fn process_db_events(&mut self, ctx: &egui::Context) {
         while let Some(ev) = self.worker.try_recv() {
             if !self.script_running {
@@ -164,11 +203,13 @@ impl QuQuApp {
                     profile_id,
                     db_info,
                 } => {
-                    if let Some(prof) = self
-                        .pending_profile
-                        .take()
-                        .or_else(|| self.state.profiles.iter().find(|p| p.id == profile_id).cloned())
-                    {
+                    if let Some(prof) = self.pending_profile.take().or_else(|| {
+                        self.state
+                            .profiles
+                            .iter()
+                            .find(|p| p.id == profile_id)
+                            .cloned()
+                    }) {
                         self.state.read_only_session = prof.read_only;
                         self.state.active_profile = Some(prof);
                     }
@@ -227,14 +268,16 @@ impl QuQuApp {
                         QueryOutcome::Affected { rows, elapsed_ms } => {
                             let msg = format!("{rows} 件処理しました ({elapsed_ms} msec.)");
                             self.persist_history_and_log(&sql, &msg, false, Some(elapsed_ms));
-                            self.state.push_log(sql, msg.clone(), false, Some(elapsed_ms));
+                            self.state
+                                .push_log(sql, msg.clone(), false, Some(elapsed_ms));
                             self.state.bottom_tab = BottomTab::Log;
                             self.state.status_notice = Some(msg);
                         }
                         QueryOutcome::Message { text, elapsed_ms } => {
                             let msg = format!("{text} ({elapsed_ms} msec.)");
                             self.persist_history_and_log(&sql, &msg, false, Some(elapsed_ms));
-                            self.state.push_log(sql, msg.clone(), false, Some(elapsed_ms));
+                            self.state
+                                .push_log(sql, msg.clone(), false, Some(elapsed_ms));
                             self.state.bottom_tab = BottomTab::Log;
                             self.state.status_notice = Some(msg);
                         }
@@ -446,7 +489,10 @@ impl QuQuApp {
                 DbEvent::EditableTableLoaded { table } => {
                     let msg = format!(
                         "テーブル読込: {}.{} ({} 件, {} ms)",
-                        table.owner, table.table_name, table.result.row_count, table.result.elapsed_ms
+                        table.owner,
+                        table.table_name,
+                        table.result.row_count,
+                        table.result.elapsed_ms
                     );
                     self.state.push_log(
                         table.result.source_sql.clone().unwrap_or_default(),
@@ -555,8 +601,7 @@ impl QuQuApp {
                     self.state.pending_select_insert_table = None;
                     let err_summary = format!("Error: {message}");
                     self.persist_history_and_log(&context, &err_summary, true, None);
-                    self.state
-                        .push_log(context, err_summary, true, None);
+                    self.state.push_log(context, err_summary, true, None);
                     self.state.bottom_tab = BottomTab::Log;
                     self.state.status_notice = Some("エラーが発生しました（ログ確認）".to_string());
                 }
@@ -565,6 +610,9 @@ impl QuQuApp {
     }
 
     /// UI 層から受け取ったアクションを DB ワーカーコマンドや永続化処理へ振り分ける。
+    ///
+    /// DB アクセスを伴う操作は原則 `self.state.busy = true` を立てた上で非同期送信し、
+    /// UI スレッドでのブロッキングを発生させない（テーブル仕様書の保存先ファイルダイアログ等のみ結果到着後に開く）。
     fn dispatch_actions(&mut self, ctx: &egui::Context, actions: Vec<AppAction>) {
         for action in actions {
             match action {
@@ -612,7 +660,8 @@ impl QuQuApp {
                 }
                 AppAction::FetchMore { sql, offset, limit } => {
                     self.state.busy = true;
-                    self.worker.send(DbCommand::FetchMore { sql, offset, limit });
+                    self.worker
+                        .send(DbCommand::FetchMore { sql, offset, limit });
                 }
                 AppAction::Commit => {
                     self.state.busy = true;
@@ -626,10 +675,12 @@ impl QuQuApp {
                     self.worker.send(DbCommand::LoadOwners);
                 }
                 AppAction::LoadObjects { owner, object_type } => {
-                    self.worker.send(DbCommand::LoadObjects { owner, object_type });
+                    self.worker
+                        .send(DbCommand::LoadObjects { owner, object_type });
                 }
                 AppAction::LoadColumns { owner, table_name } => {
-                    self.worker.send(DbCommand::LoadColumns { owner, table_name });
+                    self.worker
+                        .send(DbCommand::LoadColumns { owner, table_name });
                 }
                 AppAction::LoadDdl {
                     owner,
@@ -658,7 +709,8 @@ impl QuQuApp {
                 }
                 AppAction::InsertFullSelect { owner, table_name } => {
                     self.state.pending_select_insert_table = Some(table_name.clone());
-                    self.worker.send(DbCommand::LoadColumns { owner, table_name });
+                    self.worker
+                        .send(DbCommand::LoadColumns { owner, table_name });
                 }
                 AppAction::LoadTableForEdit {
                     owner,
@@ -708,7 +760,8 @@ impl QuQuApp {
                         "テーブル仕様書 ({} 件) の定義情報を取得中...",
                         targets.len()
                     ));
-                    self.worker.send(DbCommand::LoadTableSpecs { targets, format });
+                    self.worker
+                        .send(DbCommand::LoadTableSpecs { targets, format });
                 }
                 AppAction::LoadCompletionColumns { owner, table_name } => {
                     self.worker
@@ -719,7 +772,8 @@ impl QuQuApp {
                         let dir = storage.sql_lib_dir();
                         let _ = fs::create_dir_all(&dir);
                         self.state.sql_lib_nodes = scan_sql_lib_dir(&dir);
-                        self.state.status_notice = Some("SQL ライブラリを再読込しました。".to_string());
+                        self.state.status_notice =
+                            Some("SQL ライブラリを再読込しました。".to_string());
                     }
                 }
                 AppAction::OpenSqlLibDir => {
@@ -778,7 +832,8 @@ impl QuQuApp {
 
 impl eframe::App for QuQuApp {
     /// 毎フレーム（イベント駆動）で DB イベント処理・終了ガード・UI 描画を実行する。
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         self.process_db_events(ctx);
 
         let cur_theme_key = (
@@ -790,8 +845,11 @@ impl eframe::App for QuQuApp {
             if let Some(storage) = &self.state.storage {
                 self.state.custom_theme = storage.load_custom_theme(&self.state.config.theme_name);
             }
-            AppTheme::resolve(self.state.config.dark_mode, self.state.custom_theme.as_ref())
-                .apply_to_ctx(ctx);
+            AppTheme::resolve(
+                self.state.config.dark_mode,
+                self.state.custom_theme.as_ref(),
+            )
+            .apply_to_ctx(ctx);
         }
 
         // 現在のウィンドウサイズ・座標・最大化状態を WindowState へ同期する
@@ -806,20 +864,21 @@ impl eframe::App for QuQuApp {
             )
         });
 
-        // 起動直後にモニタ解像度に対する画面外脱出ガードを 1 回だけ適用する
-        if !self.position_guard_checked {
-            if let Some(ms) = monitor_size {
-                self.position_guard_checked = true;
-                if !maximized
-                    && let Some(orig) = outer_rect
-                    && let Some((sx, sy)) = self
-                        .state
-                        .window_state
-                        .sanitized_position(Some((ms.x, ms.y)))
-                    && ((orig.min.x - sx).abs() > 2.0 || (orig.min.y - sy).abs() > 2.0)
-                {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(sx, sy)));
-                }
+        // 起動直後にモニタ解像度に対する画面外脱出ガードを 1 回だけ適用する。
+        // マルチモニタ環境で外部ディスプレイを外した後などにウィンドウが画面外へ消えるのを防ぐ。
+        if !self.position_guard_checked
+            && let Some(ms) = monitor_size
+        {
+            self.position_guard_checked = true;
+            if !maximized
+                && let Some(orig) = outer_rect
+                && let Some((sx, sy)) = self
+                    .state
+                    .window_state
+                    .sanitized_position(Some((ms.x, ms.y)))
+                && ((orig.min.x - sx).abs() > 2.0 || (orig.min.y - sy).abs() > 2.0)
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(sx, sy)));
             }
         }
 
@@ -846,7 +905,9 @@ impl eframe::App for QuQuApp {
             }
         }
 
-        // 未コミット変更または未保存 SQL タブがある状態でのウィンドウ終了をガードする
+        // 未コミット変更または未保存 SQL タブがある状態でのウィンドウ終了をガードする。
+        // close_requested() 検知時に即座に CancelClose を返して確認モーダルを表示し、
+        // ユーザーが「破棄して終了」を承認した場合のみ allow_force_exit = true として再クローズを許可する。
         if ctx.input(|i| i.viewport().close_requested())
             && !self.state.allow_force_exit
             && self.state.has_unsaved_work()
@@ -859,7 +920,7 @@ impl eframe::App for QuQuApp {
             self.state.config.dark_mode,
             self.state.custom_theme.as_ref(),
         );
-        let actions = render_main_ui(ctx, &mut self.state, &theme);
+        let actions = render_main_ui(ui, &mut self.state, &theme);
         if !actions.is_empty() {
             self.dispatch_actions(ctx, actions);
         }
@@ -878,6 +939,11 @@ impl eframe::App for QuQuApp {
 }
 
 /// Windows システム標準の日本語フォントを優先順で探索し `egui` へ登録する。
+///
+/// 視認性の高いユニバーサルデザインフォント（BIZ-UDGothic）を最優先し、
+/// 見つからない場合はメイリオ・游ゴシック・MS ゴシックへフォールバックする。
+/// `Proportional` は先頭挿入、`Monospace` は末尾フォールバック追加とすることで
+/// 等幅英数字の見やすさを維持しつつ日本語の豆腐（□）化を防ぐ。
 fn setup_japanese_fonts(ctx: &egui::Context) {
     let candidates = [
         r"C:\Windows\Fonts\BIZ-UDGothicR.ttc",
@@ -891,9 +957,10 @@ fn setup_japanese_fonts(ctx: &egui::Context) {
             && let Ok(bytes) = fs::read(path)
         {
             let mut fonts = FontDefinitions::default();
-            fonts
-                .font_data
-                .insert("jp_system".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                "jp_system".to_owned(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
 
             if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
                 fam.insert(0, "jp_system".to_owned());
@@ -1016,4 +1083,96 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(|cc| Ok(Box::new(QuQuApp::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ququ_core::EnvironmentTier;
+
+    #[test]
+    fn query_history_sqlite_records_and_loads_newest_first() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ququsql_history_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let db_path = temp_dir.join("query_history.sqlite");
+
+        // open_history_db で親ディレクトリとテーブルが初期化される
+        let conn = open_history_db(&db_path).expect("履歴 DB 初期化に成功すること");
+        drop(conn);
+
+        let id1 = insert_query_history_sqlite(
+            &db_path,
+            "2026/12/10 10:00:00",
+            ":memory:",
+            "SELECT 1",
+            "1 件選択されました (5 msec.)",
+            false,
+            Some(5),
+        )
+        .expect("1件目の履歴登録に成功すること");
+
+        let id2 = insert_query_history_sqlite(
+            &db_path,
+            "2026/12/10 10:01:00",
+            ":memory:",
+            "SELECT * FROM missing_tbl",
+            "Error: no such table: missing_tbl",
+            true,
+            None,
+        )
+        .expect("2件目の履歴登録に成功すること");
+
+        assert!(id2 > id1);
+
+        let entries = load_query_history_from_sqlite(&db_path);
+        assert_eq!(entries.len(), 2);
+
+        // 新しい順（id DESC）で取得され、is_error / elapsed_ms が保持されること
+        assert_eq!(entries[0].id, id2);
+        assert_eq!(entries[0].sql, "SELECT * FROM missing_tbl");
+        assert!(entries[0].is_error);
+        assert_eq!(entries[0].elapsed_ms, None);
+
+        assert_eq!(entries[1].id, id1);
+        assert_eq!(entries[1].sql, "SELECT 1");
+        assert!(!entries[1].is_error);
+        assert_eq!(entries[1].elapsed_ms, Some(5));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn unified_db_factory_connects_sqlite_and_rejects_unimplemented_db_types() {
+        let factory = UnifiedDbFactory;
+        let creds = ConnectCredentials::default();
+
+        let mut sqlite_prof =
+            ConnectionProfile::new_template(EnvironmentTier::Local, DbType::Sqlite);
+        sqlite_prof.file_path = ":memory:".to_string();
+        let sess = factory
+            .connect(&sqlite_prof, &creds, None)
+            .expect("SQLite :memory: 接続に成功すること");
+        assert!(!sess.db_info().is_empty());
+
+        for db_type in [DbType::Postgres, DbType::Mysql, DbType::Mssql] {
+            let prof = ConnectionProfile::new_template(EnvironmentTier::Development, db_type);
+            let err = match factory.connect(&prof, &creds, None) {
+                Ok(_) => panic!("{} は未実装エラーになるはず", db_type.label()),
+                Err(e) => e,
+            };
+            let msg = err.to_string();
+            assert!(
+                msg.contains("将来のフェーズで実装予定"),
+                "{} のエラーメッセージが想定外: {msg}",
+                db_type.label()
+            );
+        }
+    }
 }

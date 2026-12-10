@@ -20,6 +20,21 @@ pub enum StatementKind {
 }
 
 /// SQL 文の種別を判定する（先頭のコメント・空白・開き括弧はスキップ）。
+///
+/// # 引数
+/// - `sql`: 1 文分の SQL 文字列
+///
+/// # 戻り値
+/// 推定された [`StatementKind`]。空入力やコメントのみの場合は [`StatementKind::Other`]。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::{StatementKind, analyze_statement};
+///
+/// assert_eq!(analyze_statement("  /* c */ (SELECT 1 FROM dual)"), StatementKind::Query);
+/// assert_eq!(analyze_statement("ROLLBACK TO sp1"), StatementKind::Dml);
+/// ```
 pub fn analyze_statement(sql: &str) -> StatementKind {
     let tokens = tokenize(sql);
     let mut significant = tokens.iter().filter(|t| {
@@ -53,6 +68,17 @@ pub fn analyze_statement(sql: &str) -> StatementKind {
 }
 
 /// `UPDATE` または `DELETE` 文にトップレベル `WHERE` 句が存在しない場合 `true` を返す。
+///
+/// サブクエリ（括弧深度 > 0）内部の `WHERE` に誤魔化されず、トップレベル（深度 0）に `WHERE` があるかで判定します。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::is_dml_without_where;
+///
+/// assert!(is_dml_without_where("DELETE FROM logs"));
+/// assert!(!is_dml_without_where("DELETE FROM logs WHERE id = 1"));
+/// ```
 pub fn is_dml_without_where(sql: &str) -> bool {
     let tokens = tokenize(sql);
     let mut depth = 0usize;
@@ -102,7 +128,19 @@ pub struct SingleTableQuery {
 
 /// 単一テーブルの `SELECT` 文であれば対象テーブル名・`WHERE`・`ORDER BY` を抽出する。
 ///
-/// `JOIN` / `GROUP BY` / `UNION` / 複数テーブル（カンマ結合）/ サブクエリ `FROM (...)` を含む場合は `None` を返す。
+/// `JOIN` / `GROUP BY` / `HAVING` / `UNION` / 複数テーブル（カンマ結合）/ サブクエリ `FROM (...)` を含む場合は
+/// 直接編集グリッドへ移行できないため `None` を返します。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::extract_single_table_select;
+///
+/// let q = extract_single_table_select("SELECT * FROM \"SCOTT\".\"EMP\" WHERE sal > 100").unwrap();
+/// assert_eq!(q.owner.as_deref(), Some("SCOTT"));
+/// assert_eq!(q.table, "EMP");
+/// assert_eq!(q.where_clause, "sal > 100");
+/// ```
 pub fn extract_single_table_select(sql: &str) -> Option<SingleTableQuery> {
     let tokens = tokenize(sql);
     let sig: Vec<_> = tokens
@@ -161,13 +199,11 @@ pub fn extract_single_table_select(sql: &str) -> Option<SingleTableQuery> {
     }
 
     let fi = from_idx?;
-    let from_end = where_idx
-        .or(order_idx)
-        .unwrap_or_else(|| {
-            sig.iter()
-                .position(|t| &sql[t.range.clone()] == ";")
-                .unwrap_or(sig.len())
-        });
+    let from_end = where_idx.or(order_idx).unwrap_or_else(|| {
+        sig.iter()
+            .position(|t| &sql[t.range.clone()] == ";")
+            .unwrap_or(sig.len())
+    });
 
     let from_slice = sig.get(fi + 1..from_end)?;
     if from_slice.is_empty() {
@@ -205,9 +241,7 @@ pub fn extract_single_table_select(sql: &str) -> Option<SingleTableQuery> {
 
     let where_clause = if let Some(wi) = where_idx {
         let w_start = sig[wi].range.end;
-        let w_end = order_idx
-            .map(|oi| sig[oi].range.start)
-            .unwrap_or(end_byte);
+        let w_end = order_idx.map(|oi| sig[oi].range.start).unwrap_or(end_byte);
         sql.get(w_start..w_end).unwrap_or("").trim().to_string()
     } else {
         String::new()
@@ -257,7 +291,9 @@ mod tests {
             StatementKind::Query
         );
         assert_eq!(
-            analyze_statement("MERGE INTO a USING b ON (a.id = b.id) WHEN MATCHED THEN UPDATE SET a.x = 1"),
+            analyze_statement(
+                "MERGE INTO a USING b ON (a.id = b.id) WHEN MATCHED THEN UPDATE SET a.x = 1"
+            ),
             StatementKind::Dml
         );
         assert_eq!(
@@ -298,6 +334,29 @@ mod tests {
 
         assert!(extract_single_table_select("SELECT * FROM a JOIN b ON a.id = b.id").is_none());
         assert!(extract_single_table_select("SELECT * FROM a, b WHERE a.id = b.id").is_none());
-        assert!(extract_single_table_select("SELECT dept, COUNT(*) FROM emp GROUP BY dept").is_none());
+        assert!(
+            extract_single_table_select("SELECT dept, COUNT(*) FROM emp GROUP BY dept").is_none()
+        );
+    }
+
+    #[test]
+    fn handles_empty_parenthesized_and_complex_select_rejections() {
+        assert_eq!(analyze_statement(""), StatementKind::Other);
+        assert_eq!(analyze_statement("  -- only comment"), StatementKind::Other);
+        assert_eq!(
+            analyze_statement("(SELECT 1 FROM dual)"),
+            StatementKind::Query
+        );
+
+        let quoted =
+            extract_single_table_select("SELECT * FROM \"SCOTT\".\"社員\" ORDER BY 社員番号")
+                .unwrap();
+        assert_eq!(quoted.owner.as_deref(), Some("SCOTT"));
+        assert_eq!(quoted.table, "社員");
+        assert_eq!(quoted.order_by, "社員番号");
+
+        assert!(extract_single_table_select("SELECT * FROM (SELECT 1 FROM dual)").is_none());
+        assert!(extract_single_table_select("SELECT 1 FROM a UNION SELECT 2 FROM b").is_none());
+        assert!(extract_single_table_select("SELECT 1").is_none());
     }
 }

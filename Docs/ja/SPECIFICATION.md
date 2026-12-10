@@ -20,7 +20,7 @@ DB ツールの機能肥大化（「全部入り」による起動遅延・メ�
   - **DB サーバー監視ダッシュボード**（セッション・ロック・表領域の監視など）
   - PL/SQL 開発支援（`DBMS_OUTPUT`・コンパイルエラー・デバッグ等）
   - マクロ機能（自動化スクリプト）
-  - Oracle / SQLite 以外の RDBMS 対応
+  - Oracle / SQLite 以外の RDBMS 対応（Phase 5-0 共通基盤整備済み・各ドライバ実装は Phase 5-1 以降の将来実装予定。[MULTI_DBMS_ROADMAP.md](./MULTI_DBMS_ROADMAP.md) 参照）
 
 ---
 
@@ -45,7 +45,7 @@ QuQuSQL の対応 RDBMS は **Oracle Database** と **SQLite** とします（�
 
 | 優先度 | DBMS | 接続方式（確定） | 備考 |
 | :---: | :--- | :--- | :--- |
-| **最優先 (Phase 1)** | **Oracle Database** | **Pure Rust (`oracle-rs`)** | Instant Client 不要で単一バイナリ配布可能。`tnsnames.ora` 独自パース、ROWID、`DBMS_OUTPUT`、`DBMS_XPLAN`、コメント取得をサポート |
+| **最優先 (Phase 1)** | **Oracle Database** | **Pure Rust (`oracle-rs`)** | Instant Client 不要で単一バイナリ配布可能。`tnsnames.ora` 独自パース、ROWID、`DBMS_XPLAN`、コメント取得をサポート（`DBMS_OUTPUT` は将来バックログ） |
 | **優先 (Phase 1)** | **SQLite** | `rusqlite`（bundled） | 外部 DB なしのローカルテスト・開発検証・軽量データ分析用として初期から同梱 |
 
 > [!NOTE]
@@ -137,8 +137,8 @@ QuQuSQL の対応 RDBMS は **Oracle Database** と **SQLite** とします（�
   - 本番識別環境での DDL 実行時や破壊的変更時には確認ダイアログを表示し、安全性を担保。
 - **DB 内 Grep**:
   - `USER_SOURCE` / `ALL_SOURCE` 等のソース、テーブル/カラム名・コメントを横断検索。
-- **PL/SQL 支援（Oracle・Phase 4 以降で対応）**:
-  - 初期フェーズでは対象外とし、Phase 4 以降で `DBMS_OUTPUT` 出力・コンパイルエラー行ジャンプ・パッケージソース編集を段階実装。
+- **PL/SQL 支援（Oracle・将来バックログ）**:
+  - 初期スコープ対象外とし、将来的に `DBMS_OUTPUT` 出力・コンパイルエラー行ジャンプ・パッケージソース編集の段階実装を検討。
 
 ### 4.6 接続管理・SQL ライブラリ
 - **接続プロファイル管理（環境区分連動ガード）**:
@@ -219,5 +219,6 @@ QuQuSQL の対応 RDBMS は **Oracle Database** と **SQLite** とします（�
 | :--- | :--- | :--- |
 | **Phase 1: MVP（実装済み）** | データ操作 SQL の確実な実行と基本編集 | マルチクレート骨格、2×2 画面レイアウト、Oracle (`oracle-rs`) & SQLite 接続、**データ操作 SQL（SELECT / INSERT / UPDATE / DELETE）実行・Commit/Rollback**、**環境区分別ログイン＆本番常時警告バナー＆キャンセル固定安全確認**、基本 SQL エディタ（行番号・ハイライト・タブ・**検索＆置換**）、実行ログ＆仮想スクロール結果グリッド（さらに取得/TSV コピー）、オブジェクトブラウザ（一覧・カラム・フィルタ・**DDL 実行時自動更新**・**DDL 取得**・**全項目 SELECT 挿入**）、**ヘルプ→バージョン情報（`CARGO_PKG_VERSION` 動的参照）** |
 | **Phase 2: OSqlGrid コア（実装済み）** | 表形式データ直接編集の完成 | ROWID/PK ベース差分管理（`GridPatch`＋Undo/Redo）、セル直接編集・行追加/複製/削除、変更列のみの最小 UPDATE／DELETE／INSERT 生成＆適用前 SQL プレビュー確認（`SAVEPOINT` 保護・自動 COMMIT なし）、Commit/Rollback 連携、WHERE/ORDER BY 絞り込み、Excel 互換 TSV コピペ、CSV/TSV/INSERT SQL エクスポート、選択範囲リアルタイム集計（`SelectionStats`） |
-| **Phase 3: OSqlEdit 高度化** | 実務開発効率の最大化 | `ropey` 独自エディタ移行（矩形選択・ルーラー・空白/改行可視化）、文脈認識コード補完、実行計画（Explain Plan）、バインド変数、接続先カラーリング、SQL 整形、SQL ライブラリ、エンコーディング変換、**テーブル仕様書出力（Excel / Markdown）**、**オブジェクト DDL 編集** |
-| **Phase 4: 運用強化・拡張** | 高度運用機能の拡充 | DB 内 Grep、転置表示・単票編集ダイアログ、LOB 対応、チューニング・最適化（PL/SQL 支援・DB 監視ダッシュボードは将来検討） |
+| **Phase 3: OSqlEdit 高度化（実装済み）** | 実務開発効率の最大化 | `egui::TextEdit` ＋カスタム `Layouter` ベースの SQL エディタ高度化（`Alt+Shift+矢印` 矩形選択・カラムルーラー・空白/改行可視化・現在行/括弧ハイライト ※`ropey` 独自エディタ本格移行は将来検討候補）、文脈認識コード補完＆パラメータヒント、実行計画（Explain Plan）、バインド変数、接続先カラーリング、SQL 整形、SQL ライブラリ、エンコーディング変換、**テーブル仕様書出力（Pure Rust `.xlsx` / Markdown / CSV / HTML）**、**オブジェクト DDL 新規タブ編集**、実行履歴＆自動ログ保存 |
+| **Phase 4: 運用強化・拡張（実装済み）** | 高度運用機能の拡充 | DB 内 Grep、転置表示（単票ビューモード）、長文テキスト・LOB 編集ダイアログ（CLOB/JSON/XML・BLOB 16 進プレビュー）、仮想列・更新可能ビュー判定（`[RO]` 保護）、外部カラーテーマ（`themes/*.toml`）＆ `[keymap]` カスタマイズ（PL/SQL 支援・DB 監視ダッシュボードは将来検討） |
+| **Phase 5-0: マルチ DBMS 共通基盤（実装済み）** | 次期 DBMS 拡張の共通土台構築 | `DbType` / `SqlDialect` の 5 方言対応、`ConnectionProfile` 後方互換拡張（`database` / `ssl_mode` / `trust_server_certificate` / `instance_name`）、5 方言対応 DML 生成・識別子クォート、接続ダイアログ動的切替・エラー行ジャンプ拡張（PostgreSQL / MySQL / SQL Server 各ドライバ実装は Phase 5-1 以降で将来実装予定。[MULTI_DBMS_ROADMAP.md](./MULTI_DBMS_ROADMAP.md) 参照） |

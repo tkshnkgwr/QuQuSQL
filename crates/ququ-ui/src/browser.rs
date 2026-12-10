@@ -106,10 +106,15 @@ pub fn render_object_list_pane(
         let mut export_spec_format: Option<SpecExportFormat> = None;
         if is_connected && !filtered_indices.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("全選択").on_hover_text("フィルタ結果をすべて選択").clicked() {
+                if ui
+                    .small_button("全選択")
+                    .on_hover_text("フィルタ結果をすべて選択")
+                    .clicked()
+                {
                     state.selected_object_indices = filtered_indices.iter().copied().collect();
                 }
-                if !state.selected_object_indices.is_empty() && ui.small_button("解除").clicked() {
+                if !state.selected_object_indices.is_empty() && ui.small_button("解除").clicked()
+                {
                     state.selected_object_indices.clear();
                 }
                 let sel_cnt = state.selected_object_indices.len();
@@ -127,7 +132,7 @@ pub fn render_object_list_pane(
                     ] {
                         if ui.button(fmt.label()).clicked() {
                             export_spec_format = Some(fmt);
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                 });
@@ -135,8 +140,7 @@ pub fn render_object_list_pane(
             ui.separator();
         }
 
-        let (ctrl_held, shift_held) =
-            ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        let (ctrl_held, shift_held) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
         let mut clicked_obj: Option<(usize, usize)> = None; // (orig_idx, filtered_pos)
         let mut insert_text: Option<String> = None;
         let mut copy_text: Option<String> = None;
@@ -171,14 +175,15 @@ pub fn render_object_list_pane(
 
                     row.col(|ui| {
                         if is_selected {
-                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
+                            ui.painter()
+                                .rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
                         }
                         ui.add(egui::Label::new(RichText::new(&obj.name)).selectable(false));
                         // 文字の後ろの余白を含め、セル矩形全体でクリック・右クリック・指アイコンを受け付ける
                         let resp = ui
                             .interact(
                                 ui.max_rect(),
-                                ui.id().with(("obj_cell", orig_idx, 0)),
+                                ui.scope_id().with(("obj_cell", orig_idx, 0)),
                                 Sense::click(),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -193,20 +198,20 @@ pub fn render_object_list_pane(
                                 && ui.button("グリッドで開く").clicked()
                             {
                                 edit_grid_target = Some((obj.owner.clone(), obj.name.clone()));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("エディタへ名前挿入").clicked() {
                                 insert_text = Some(obj.name.clone());
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("SELECT 文を挿入").clicked() {
                                 insert_text = Some(format!("SELECT * FROM {};\n", obj.name));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("SELECT 文を挿入 (全項目)").clicked() {
                                 full_select_target =
                                     Some((orig_idx, obj.owner.clone(), obj.name.clone()));
-                                ui.close_menu();
+                                ui.close();
                             }
                             if ui.button("DDL を取得").clicked() {
                                 load_ddl_target = Some((
@@ -214,7 +219,7 @@ pub fn render_object_list_pane(
                                     obj.object_type.clone(),
                                     obj.name.clone(),
                                 ));
-                                ui.close_menu();
+                                ui.close();
                             }
                             ui.menu_button("テーブル仕様書を出力", |ui| {
                                 for fmt in [
@@ -229,27 +234,28 @@ pub fn render_object_list_pane(
                                             state.selected_object_indices.insert(orig_idx);
                                         }
                                         export_spec_format = Some(fmt);
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 }
                             });
                             ui.separator();
                             if ui.button("オブジェクト名をコピー").clicked() {
                                 copy_text = Some(obj.name.clone());
-                                ui.close_menu();
+                                ui.close();
                             }
                         });
                     });
 
                     row.col(|ui| {
                         if is_selected {
-                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
+                            ui.painter()
+                                .rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
                         }
                         ui.add(egui::Label::new(&obj.comments).selectable(false));
                         let resp = ui
                             .interact(
                                 ui.max_rect(),
-                                ui.id().with(("obj_cell", orig_idx, 1)),
+                                ui.scope_id().with(("obj_cell", orig_idx, 1)),
                                 Sense::click(),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -486,7 +492,8 @@ fn render_column_detail_tab(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) 
 
                 row.col(|ui| {
                     if is_selected {
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
                     }
                     let label = if col.is_pk {
                         RichText::new(format!("* {}", col.name)).strong()
@@ -496,7 +503,7 @@ fn render_column_detail_tab(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) 
                     ui.add(egui::Label::new(label).selectable(false));
                     let resp = ui.interact(
                         ui.max_rect(),
-                        ui.id().with(("col_cell", orig_idx, 0)),
+                        ui.scope_id().with(("col_cell", orig_idx, 0)),
                         Sense::click(),
                     );
                     handle_column_cell_interaction(
@@ -511,12 +518,13 @@ fn render_column_detail_tab(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) 
                 });
                 row.col(|ui| {
                     if is_selected {
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
                     }
                     ui.add(egui::Label::new(&col.data_type).selectable(false));
                     let resp = ui.interact(
                         ui.max_rect(),
-                        ui.id().with(("col_cell", orig_idx, 1)),
+                        ui.scope_id().with(("col_cell", orig_idx, 1)),
                         Sense::click(),
                     );
                     handle_column_cell_interaction(
@@ -531,14 +539,15 @@ fn render_column_detail_tab(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) 
                 });
                 row.col(|ui| {
                     if is_selected {
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.add(egui::Label::new(&col.length).selectable(false));
                     });
                     let resp = ui.interact(
                         ui.max_rect(),
-                        ui.id().with(("col_cell", orig_idx, 2)),
+                        ui.scope_id().with(("col_cell", orig_idx, 2)),
                         Sense::click(),
                     );
                     handle_column_cell_interaction(
@@ -553,14 +562,15 @@ fn render_column_detail_tab(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) 
                 });
                 row.col(|ui| {
                     if is_selected {
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
                     }
                     ui.add(
                         egui::Label::new(if col.nullable { "Y" } else { "N" }).selectable(false),
                     );
                     let resp = ui.interact(
                         ui.max_rect(),
-                        ui.id().with(("col_cell", orig_idx, 3)),
+                        ui.scope_id().with(("col_cell", orig_idx, 3)),
                         Sense::click(),
                     );
                     handle_column_cell_interaction(
@@ -575,12 +585,13 @@ fn render_column_detail_tab(ui: &mut Ui, state: &mut UiState, theme: &AppTheme) 
                 });
                 row.col(|ui| {
                     if is_selected {
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, theme.grid_selected_bg);
                     }
                     ui.add(egui::Label::new(&col.comments).selectable(false));
                     let resp = ui.interact(
                         ui.max_rect(),
-                        ui.id().with(("col_cell", orig_idx, 4)),
+                        ui.scope_id().with(("col_cell", orig_idx, 4)),
                         Sense::click(),
                     );
                     handle_column_cell_interaction(
@@ -648,18 +659,34 @@ fn render_index_detail_tab(ui: &mut Ui, state: &mut UiState) {
         .column(Column::initial(130.0).at_least(60.0).clip(true))
         .column(Column::remainder().at_least(50.0).clip(true))
         .header(22.0, |mut h| {
-            h.col(|ui| { ui.strong("index name"); });
-            h.col(|ui| { ui.strong("unique"); });
-            h.col(|ui| { ui.strong("columns"); });
-            h.col(|ui| { ui.strong("status"); });
+            h.col(|ui| {
+                ui.strong("index name");
+            });
+            h.col(|ui| {
+                ui.strong("unique");
+            });
+            h.col(|ui| {
+                ui.strong("columns");
+            });
+            h.col(|ui| {
+                ui.strong("status");
+            });
         })
         .body(|body| {
             body.rows(20.0, rows.len(), |mut row| {
                 let idx = rows[row.index()];
-                row.col(|ui| { ui.label(&idx.name); });
-                row.col(|ui| { ui.label(&idx.uniqueness); });
-                row.col(|ui| { ui.label(&idx.columns); });
-                row.col(|ui| { ui.label(&idx.status); });
+                row.col(|ui| {
+                    ui.label(&idx.name);
+                });
+                row.col(|ui| {
+                    ui.label(&idx.uniqueness);
+                });
+                row.col(|ui| {
+                    ui.label(&idx.columns);
+                });
+                row.col(|ui| {
+                    ui.label(&idx.status);
+                });
             });
         });
 }
@@ -706,18 +733,34 @@ fn render_constraint_detail_tab(ui: &mut Ui, state: &mut UiState, is_referencing
         .column(Column::initial(110.0).at_least(50.0).clip(true))
         .column(Column::remainder().at_least(60.0).clip(true))
         .header(22.0, |mut h| {
-            h.col(|ui| { ui.strong("name"); });
-            h.col(|ui| { ui.strong("type"); });
-            h.col(|ui| { ui.strong("columns"); });
-            h.col(|ui| { ui.strong("detail"); });
+            h.col(|ui| {
+                ui.strong("name");
+            });
+            h.col(|ui| {
+                ui.strong("type");
+            });
+            h.col(|ui| {
+                ui.strong("columns");
+            });
+            h.col(|ui| {
+                ui.strong("detail");
+            });
         })
         .body(|body| {
             body.rows(20.0, rows.len(), |mut row| {
                 let c = rows[row.index()];
-                row.col(|ui| { ui.label(&c.name); });
-                row.col(|ui| { ui.label(&c.constraint_type); });
-                row.col(|ui| { ui.label(&c.columns); });
-                row.col(|ui| { ui.label(&c.detail); });
+                row.col(|ui| {
+                    ui.label(&c.name);
+                });
+                row.col(|ui| {
+                    ui.label(&c.constraint_type);
+                });
+                row.col(|ui| {
+                    ui.label(&c.columns);
+                });
+                row.col(|ui| {
+                    ui.label(&c.detail);
+                });
             });
         });
 }
@@ -731,7 +774,9 @@ fn render_trigger_detail_tab(ui: &mut Ui, state: &mut UiState) {
         .filter(|t| {
             filter_lower.is_empty()
                 || t.name.to_ascii_lowercase().contains(&filter_lower)
-                || t.triggering_event.to_ascii_lowercase().contains(&filter_lower)
+                || t.triggering_event
+                    .to_ascii_lowercase()
+                    .contains(&filter_lower)
         })
         .collect();
 
@@ -750,18 +795,34 @@ fn render_trigger_detail_tab(ui: &mut Ui, state: &mut UiState) {
         .column(Column::initial(95.0).at_least(50.0).clip(true))
         .column(Column::remainder().at_least(50.0).clip(true))
         .header(22.0, |mut h| {
-            h.col(|ui| { ui.strong("trigger name"); });
-            h.col(|ui| { ui.strong("type"); });
-            h.col(|ui| { ui.strong("event"); });
-            h.col(|ui| { ui.strong("status"); });
+            h.col(|ui| {
+                ui.strong("trigger name");
+            });
+            h.col(|ui| {
+                ui.strong("type");
+            });
+            h.col(|ui| {
+                ui.strong("event");
+            });
+            h.col(|ui| {
+                ui.strong("status");
+            });
         })
         .body(|body| {
             body.rows(20.0, rows.len(), |mut row| {
                 let t = rows[row.index()];
-                row.col(|ui| { ui.label(&t.name); });
-                row.col(|ui| { ui.label(&t.trigger_type); });
-                row.col(|ui| { ui.label(&t.triggering_event); });
-                row.col(|ui| { ui.label(&t.status); });
+                row.col(|ui| {
+                    ui.label(&t.name);
+                });
+                row.col(|ui| {
+                    ui.label(&t.trigger_type);
+                });
+                row.col(|ui| {
+                    ui.label(&t.triggering_event);
+                });
+                row.col(|ui| {
+                    ui.label(&t.status);
+                });
             });
         });
 }
@@ -794,18 +855,34 @@ fn render_privilege_detail_tab(ui: &mut Ui, state: &mut UiState) {
         .column(Column::initial(95.0).at_least(50.0).clip(true))
         .column(Column::remainder().at_least(40.0).clip(true))
         .header(22.0, |mut h| {
-            h.col(|ui| { ui.strong("grantee"); });
-            h.col(|ui| { ui.strong("privilege"); });
-            h.col(|ui| { ui.strong("grantor"); });
-            h.col(|ui| { ui.strong("grantable"); });
+            h.col(|ui| {
+                ui.strong("grantee");
+            });
+            h.col(|ui| {
+                ui.strong("privilege");
+            });
+            h.col(|ui| {
+                ui.strong("grantor");
+            });
+            h.col(|ui| {
+                ui.strong("grantable");
+            });
         })
         .body(|body| {
             body.rows(20.0, rows.len(), |mut row| {
                 let p = rows[row.index()];
-                row.col(|ui| { ui.label(&p.grantee); });
-                row.col(|ui| { ui.label(&p.privilege); });
-                row.col(|ui| { ui.label(&p.grantor); });
-                row.col(|ui| { ui.label(&p.grantable); });
+                row.col(|ui| {
+                    ui.label(&p.grantee);
+                });
+                row.col(|ui| {
+                    ui.label(&p.privilege);
+                });
+                row.col(|ui| {
+                    ui.label(&p.grantor);
+                });
+                row.col(|ui| {
+                    ui.label(&p.grantable);
+                });
             });
         });
 }
@@ -878,7 +955,7 @@ fn render_ddl_detail_tab(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<App
                 ui.add(
                     egui::TextEdit::multiline(&mut text_view)
                         .code_editor()
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .desired_width(f32::INFINITY),
                 );
             }
@@ -905,16 +982,16 @@ fn handle_column_cell_interaction(
     resp.context_menu(|ui| {
         if ui.button("カラム名をコピー").clicked() {
             *copy_col_name = Some(col_name.to_string());
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("エディタへカラム名を挿入").clicked() {
             *insert_col = Some(col_name.to_string());
-            ui.close_menu();
+            ui.close();
         }
         ui.separator();
         if ui.button("全カラム名をコピー (カンマ区切り)").clicked() {
             *copy_all_cols = true;
-            ui.close_menu();
+            ui.close();
         }
     });
 }

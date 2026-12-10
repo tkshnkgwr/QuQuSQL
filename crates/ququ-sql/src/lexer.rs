@@ -36,28 +36,166 @@ pub struct Token {
 
 /// シンタックスハイライト対象の代表的な SQL / Oracle / SQLite キーワード一覧。
 const KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "IS", "NULL", "AS", "ON", "JOIN",
-    "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "ORDER", "BY", "GROUP", "HAVING",
-    "ASC", "DESC", "DISTINCT", "UNION", "ALL", "INTERSECT", "MINUS", "EXCEPT", "LIMIT",
-    "OFFSET", "FETCH", "FIRST", "NEXT", "ROWS", "ONLY", "INSERT", "INTO", "VALUES", "UPDATE",
-    "SET", "DELETE", "MERGE", "USING", "WHEN", "MATCHED", "THEN", "CREATE", "ALTER", "DROP",
-    "TRUNCATE", "RENAME", "TABLE", "VIEW", "INDEX", "SEQUENCE", "SYNONYM", "TRIGGER",
-    "CONSTRAINT", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "UNIQUE", "CHECK", "DEFAULT",
-    "COMMIT", "ROLLBACK", "SAVEPOINT", "TO", "BEGIN", "END", "DECLARE", "CASE", "ELSE", "LIKE",
-    "ESCAPE", "BETWEEN", "EXISTS", "COUNT", "SUM", "AVG", "MIN", "MAX", "NVL", "COALESCE",
-    "DECODE", "SYSDATE", "DUAL", "ROWNUM", "ROWID", "WITH", "EXPLAIN", "PLAN", "FOR", "PRAGMA",
-    "REPLACE", "IF", "CASCADE", "GRANT", "REVOKE", "COMMENT", "COLUMN", "ADD", "MODIFY",
-    "VARCHAR2", "VARCHAR", "NVARCHAR2", "CHAR", "NUMBER", "INTEGER", "INT", "FLOAT", "DATE",
-    "TIMESTAMP", "CLOB", "BLOB", "TEXT", "REAL",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "IS",
+    "NULL",
+    "AS",
+    "ON",
+    "JOIN",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "OUTER",
+    "CROSS",
+    "ORDER",
+    "BY",
+    "GROUP",
+    "HAVING",
+    "ASC",
+    "DESC",
+    "DISTINCT",
+    "UNION",
+    "ALL",
+    "INTERSECT",
+    "MINUS",
+    "EXCEPT",
+    "LIMIT",
+    "OFFSET",
+    "FETCH",
+    "FIRST",
+    "NEXT",
+    "ROWS",
+    "ONLY",
+    "INSERT",
+    "INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE",
+    "MERGE",
+    "USING",
+    "WHEN",
+    "MATCHED",
+    "THEN",
+    "CREATE",
+    "ALTER",
+    "DROP",
+    "TRUNCATE",
+    "RENAME",
+    "TABLE",
+    "VIEW",
+    "INDEX",
+    "SEQUENCE",
+    "SYNONYM",
+    "TRIGGER",
+    "CONSTRAINT",
+    "PRIMARY",
+    "KEY",
+    "FOREIGN",
+    "REFERENCES",
+    "UNIQUE",
+    "CHECK",
+    "DEFAULT",
+    "COMMIT",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "TO",
+    "BEGIN",
+    "END",
+    "DECLARE",
+    "CASE",
+    "ELSE",
+    "LIKE",
+    "ESCAPE",
+    "BETWEEN",
+    "EXISTS",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "NVL",
+    "COALESCE",
+    "DECODE",
+    "SYSDATE",
+    "DUAL",
+    "ROWNUM",
+    "ROWID",
+    "WITH",
+    "EXPLAIN",
+    "PLAN",
+    "FOR",
+    "PRAGMA",
+    "REPLACE",
+    "IF",
+    "CASCADE",
+    "GRANT",
+    "REVOKE",
+    "COMMENT",
+    "COLUMN",
+    "ADD",
+    "MODIFY",
+    "VARCHAR2",
+    "VARCHAR",
+    "NVARCHAR2",
+    "CHAR",
+    "NUMBER",
+    "INTEGER",
+    "INT",
+    "FLOAT",
+    "DATE",
+    "TIMESTAMP",
+    "CLOB",
+    "BLOB",
+    "TEXT",
+    "REAL",
 ];
 
 /// 指定単語が SQL キーワード（大文字・小文字不問）であるかを判定する。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::lexer::is_sql_keyword;
+///
+/// assert!(is_sql_keyword("select"));
+/// assert!(!is_sql_keyword("users"));
+/// ```
 pub fn is_sql_keyword(word: &str) -> bool {
     let upper = word.to_ascii_uppercase();
     KEYWORDS.contains(&upper.as_str())
 }
 
 /// SQL 文字列を先頭から走査してトークン列へ分解する。
+///
+/// すべてのトークンは元の `sql` 文字列内の有効な UTF-8 バイト範囲（`Range<usize>`）を持ち、
+/// 空白・コメント・文字列リテラル・クォート識別子・バインド変数・数値・演算子・区切り記号を欠落なく出力します。
+/// 未閉じの文字列リテラルやブロックコメントが入力された場合でもパニックせず末尾までを 1 トークンとして扱います。
+///
+/// # 引数
+/// - `sql`: 解析対象の SQL 文字列
+///
+/// # 戻り値
+/// 元のテキスト順に出現する [`Token`] のベクタ。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::{TokenKind, tokenize};
+///
+/// let sql = "SELECT 'a;b', :id FROM dual";
+/// let tokens = tokenize(sql);
+/// assert_eq!(tokens[0].kind, TokenKind::Keyword);
+/// assert_eq!(&sql[tokens[0].range.clone()], "SELECT");
+/// assert!(tokens.iter().any(|t| t.kind == TokenKind::BindVar && &sql[t.range.clone()] == ":id"));
+/// ```
 pub fn tokenize(sql: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let bytes = sql.as_bytes();
@@ -80,7 +218,7 @@ pub fn tokenize(sql: &str) -> Vec<Token> {
             continue;
         }
 
-        // 行コメント (`-- ...`)
+        // 行コメント (`-- ...`)：改行文字自体は次の Whitespace トークンへ残す
         if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
             i += 2;
             while i < len && bytes[i] != b'\n' {
@@ -93,7 +231,7 @@ pub fn tokenize(sql: &str) -> Vec<Token> {
             continue;
         }
 
-        // ブロックコメント (`/* ... */`)
+        // ブロックコメント (`/* ... */`)：未閉じの場合は文字列末尾までを安全に消費する
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             i += 2;
             while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
@@ -180,7 +318,7 @@ pub fn tokenize(sql: &str) -> Vec<Token> {
             continue;
         }
 
-        // 識別子またはキーワード（日本語等の非 ASCII 文字も識別子の一部として扱う）
+        // 識別子またはキーワード（日本語等の非 ASCII 文字も UTF-8 文字境界単位で識別子として扱う）
         if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 {
             let ch_len = sql[i..].chars().next().map_or(1, char::len_utf8);
             i += ch_len;
@@ -189,6 +327,7 @@ pub fn tokenize(sql: &str) -> Vec<Token> {
                 if nb.is_ascii_alphanumeric() || nb == b'_' || nb == b'$' || nb == b'#' {
                     i += 1;
                 } else if nb >= 0x80 {
+                    // 非 ASCII 文字は必ず文字単位で進め、UTF-8 境界が壊れないようにする
                     let cl = sql[i..].chars().next().map_or(1, char::len_utf8);
                     i += cl;
                 } else {
@@ -248,5 +387,38 @@ mod tests {
         assert!(kinds_and_text.contains(&(TokenKind::StringLiteral, "'it''s;ok'")));
         assert!(kinds_and_text.contains(&(TokenKind::Comment, "/* cmt */")));
         assert!(kinds_and_text.contains(&(TokenKind::BindVar, ":user_id")));
+    }
+
+    #[test]
+    fn handles_empty_unclosed_literals_and_unquoted_japanese_identifiers() {
+        assert!(tokenize("").is_empty());
+
+        // 未閉じの文字列リテラルやブロックコメントも境界外アクセスせず処理できる
+        let unclosed_str = "SELECT 'unclosed";
+        let t1 = tokenize(unclosed_str);
+        assert_eq!(t1.last().unwrap().kind, TokenKind::StringLiteral);
+        assert_eq!(&unclosed_str[t1.last().unwrap().range.clone()], "'unclosed");
+
+        let unclosed_cmt = "SELECT 1 /* unclosed";
+        let t2 = tokenize(unclosed_cmt);
+        assert_eq!(t2.last().unwrap().kind, TokenKind::Comment);
+
+        // クォートなし日本語識別子・行コメント・数値リテラル・エスケープ付き二重引用符
+        let jp_sql = "SELECT 社員番号, \"col\"\"name\", 12.34 FROM 社員マスタ -- 行末コメント";
+        let t3 = tokenize(jp_sql);
+        let non_ws: Vec<_> = t3
+            .iter()
+            .filter(|t| t.kind != TokenKind::Whitespace)
+            .map(|t| (t.kind, &jp_sql[t.range.clone()]))
+            .collect();
+        assert!(non_ws.contains(&(TokenKind::Identifier, "社員番号")));
+        assert!(non_ws.contains(&(TokenKind::Identifier, "\"col\"\"name\"")));
+        assert!(non_ws.contains(&(TokenKind::Number, "12.34")));
+        assert!(non_ws.contains(&(TokenKind::Identifier, "社員マスタ")));
+        assert!(non_ws.contains(&(TokenKind::Comment, "-- 行末コメント")));
+
+        // すべてのトークン範囲が連結して元の文字列を復元できること
+        let rebuilt: String = t3.iter().map(|t| &jp_sql[t.range.clone()]).collect();
+        assert_eq!(rebuilt, jp_sql);
     }
 }

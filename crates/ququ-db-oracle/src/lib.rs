@@ -80,11 +80,7 @@ pub fn build_oracle_config(
                 ))
             } else if let Some(sid) = entry.sid {
                 Ok(Config::with_sid(
-                    entry.host,
-                    entry.port,
-                    sid,
-                    username,
-                    password,
+                    entry.host, entry.port, sid, username, password,
                 ))
             } else {
                 Err(anyhow!(
@@ -96,19 +92,34 @@ pub fn build_oracle_config(
 }
 
 /// 「さらに取得」用に保持する開いた Oracle カーソル情報。
+///
+/// 初期フェッチで `has_more_rows` が真かつ有効なカーソル ID が返された場合にセッションへ保持し、
+/// 後続の `fetch_more` で同じ SQL に対する続きをサーバーカーソルから読み出します。
 struct PendingCursor {
+    /// カーソルを開いた元の SQL 文（別クエリの `fetch_more` 誤適用防止用）
     sql: String,
+    /// Oracle サーバー側のカーソル識別子
     cursor_id: u16,
+    /// 列メタデータ（`fetch_more` 呼び出し時のデコードに必要）
     columns: Vec<ColumnInfo>,
 }
 
-/// Oracle Database セッション。内部で専用 Tokio ランタイムを保持し同期トレイトへ橋渡しする。
+/// Oracle Database セッション。
+///
+/// `oracle-rs` の非同期 API を同期トレイト [`DbSession`] へ橋渡しするため、
+/// 内部に専用のマルチスレッド Tokio ランタイムを保持します。
 pub struct OracleSession {
+    /// 非同期ドライバ呼び出しを `block_on` で同期実行するための Tokio ランタイム
     rt: Runtime,
+    /// `oracle-rs` の TCP / TNS 接続インスタンス
     conn: Connection,
+    /// ウィンドウやステータスバー表示用の接続先文字列
     target_label: String,
+    /// 未コミット DML 操作数（DDL・COMMIT・ROLLBACK 実行時に 0 へリセット）
     uncommitted_ops: usize,
+    /// 「さらに取得」向けに開いたまま保持しているカーソル
     pending_cursor: Option<PendingCursor>,
+    /// フェッチループ中に外部スレッドから参照される中断フラグ
     cancel_flag: Arc<AtomicBool>,
 }
 
@@ -162,6 +173,9 @@ impl OracleSession {
 
     /// Oracle の仮想列（`ALL_TAB_COLS.VIRTUAL_COLUMN = 'YES'`）および
     /// 更新可能ビュー列（`ALL_UPDATABLE_COLUMNS.UPDATABLE = 'YES'`）を判定し、列ごとの編集可否を返す。
+    ///
+    /// データディクショナリの参照に失敗した場合は既存デフォルト（すべて `true`）を維持し、
+    /// 表の閲覧・編集自体が権限不足で止まらないよう安全にフォールバックする。
     fn detect_editable_columns(
         &mut self,
         owner: &str,
@@ -201,10 +215,10 @@ impl OracleSession {
         // 2. ALL_UPDATABLE_COLUMNS（更新可能ビュー判定）を確認
         let upd_sql = "SELECT COLUMN_NAME, UPDATABLE FROM ALL_UPDATABLE_COLUMNS \
                        WHERE OWNER = :1 AND TABLE_NAME = :2";
-        if let Ok(res) = self.rt.block_on(self.conn.query(
-            upd_sql,
-            &[Value::String(owner_u), Value::String(table_u)],
-        )) && !res.rows.is_empty()
+        if let Ok(res) = self.rt.block_on(
+            self.conn
+                .query(upd_sql, &[Value::String(owner_u), Value::String(table_u)]),
+        ) && !res.rows.is_empty()
         {
             let mut upd_map = std::collections::HashMap::new();
             for row in res.rows {
@@ -280,13 +294,36 @@ impl OracleSession {
                     ],
                 ))?;
                 if let Some(row) = res.rows.first() {
-                    let min_v = row.get(0).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "1".into());
-                    let max_v = row.get(1).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "9999999999999999999999999999".into());
-                    let inc = row.get(2).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "1".into());
-                    let cycle = if row.get(3).and_then(|v| v.as_str()) == Some("Y") { "CYCLE" } else { "NOCYCLE" };
-                    let order = if row.get(4).and_then(|v| v.as_str()) == Some("Y") { "ORDER" } else { "NOORDER" };
-                    let cache = row.get(5).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "20".into());
-                    let start_with = row.get(6).map(|v| convert_value(v.clone()).display_str().into_owned()).unwrap_or_else(|| "1".into());
+                    let min_v = row
+                        .get(0)
+                        .map(|v| convert_value(v.clone()).display_str().into_owned())
+                        .unwrap_or_else(|| "1".into());
+                    let max_v = row
+                        .get(1)
+                        .map(|v| convert_value(v.clone()).display_str().into_owned())
+                        .unwrap_or_else(|| "9999999999999999999999999999".into());
+                    let inc = row
+                        .get(2)
+                        .map(|v| convert_value(v.clone()).display_str().into_owned())
+                        .unwrap_or_else(|| "1".into());
+                    let cycle = if row.get(3).and_then(|v| v.as_str()) == Some("Y") {
+                        "CYCLE"
+                    } else {
+                        "NOCYCLE"
+                    };
+                    let order = if row.get(4).and_then(|v| v.as_str()) == Some("Y") {
+                        "ORDER"
+                    } else {
+                        "NOORDER"
+                    };
+                    let cache = row
+                        .get(5)
+                        .map(|v| convert_value(v.clone()).display_str().into_owned())
+                        .unwrap_or_else(|| "20".into());
+                    let start_with = row
+                        .get(6)
+                        .map(|v| convert_value(v.clone()).display_str().into_owned())
+                        .unwrap_or_else(|| "1".into());
                     Ok(format!(
                         "-- Reconstructed from ALL_SEQUENCES (DBMS_METADATA fallback)\nCREATE SEQUENCE {}.{}\n  MINVALUE {min_v} MAXVALUE {max_v}\n  INCREMENT BY {inc} START WITH {start_with}\n  CACHE {cache} {order} {cycle};",
                         quote_identifier(owner, SqlDialect::Oracle),
@@ -435,6 +472,7 @@ impl DbSession for OracleSession {
     }
 
     fn execute_query(&mut self, sql: &str, fetch_limit: usize) -> Result<ResultSet> {
+        // 新しいクエリ開始時に前回の未消化カーソルを破棄し、結果の混線を防ぐ
         self.pending_cursor = None;
         let start = Instant::now();
         let initial = self.rt.block_on(self.conn.query(sql, &[]))?;
@@ -459,9 +497,9 @@ impl DbSession for OracleSession {
                 anyhow::bail!("ユーザー操作によりクエリ実行がキャンセルされました。");
             }
             let remaining = (limit - rs.row_count).min(500) as u32;
-            let next = self
-                .rt
-                .block_on(self.conn.fetch_more(cursor_id, &columns_info, remaining))?;
+            let next =
+                self.rt
+                    .block_on(self.conn.fetch_more(cursor_id, &columns_info, remaining))?;
             cursor_id = next.cursor_id;
             has_more = next.has_more_rows;
             if next.rows.is_empty() {
@@ -537,7 +575,8 @@ impl DbSession for OracleSession {
 
     fn execute_ddl(&mut self, sql: &str) -> Result<()> {
         self.rt.block_on(self.conn.execute(sql, &[]))?;
-        // Oracle では DDL 実行時にサーバー側で暗黙 COMMIT が発生する
+        // Oracle では DDL 実行前後にサーバー側で暗黙 COMMIT が発生するため、
+        // ローカルで追跡している未コミット操作数も確定済みとして 0 へリセットする
         self.uncommitted_ops = 0;
         Ok(())
     }
@@ -603,8 +642,16 @@ impl DbSession for OracleSession {
 
         let mut list = Vec::with_capacity(res.rows.len());
         for row in res.rows {
-            let name = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let comments = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = row
+                .get(0)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let comments = row
+                .get(1)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if !name.is_empty() {
                 list.push(SchemaObject {
                     owner: owner.to_string(),
@@ -649,11 +696,27 @@ impl DbSession for OracleSession {
 
         let mut cols = Vec::with_capacity(res.rows.len());
         for row in res.rows {
-            let name = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let data_type = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let length = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = row
+                .get(0)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let data_type = row
+                .get(1)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let length = row
+                .get(2)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let nullable = row.get(3).and_then(|v| v.as_str()).unwrap_or("Y") == "Y";
-            let comments = row.get(4).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let comments = row
+                .get(4)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let is_pk = row.get(5).and_then(|v| v.as_str()).unwrap_or("N") == "Y";
             cols.push(ColumnDetail {
                 name,
@@ -686,11 +749,31 @@ impl DbSession for OracleSession {
         let mut list = Vec::with_capacity(res.rows.len());
         for row in res.rows {
             list.push(IndexDetail {
-                name: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                uniqueness: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                index_type: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                status: row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                columns: row.get(4).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                name: row
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                uniqueness: row
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                index_type: row
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                status: row
+                    .get(3)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                columns: row
+                    .get(4)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
         Ok(list)
@@ -714,7 +797,11 @@ impl DbSession for OracleSession {
         ))?;
         let mut list = Vec::with_capacity(res.rows.len());
         for row in res.rows {
-            let name = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = row
+                .get(0)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let raw_ty = row.get(1).and_then(|v| v.as_str()).unwrap_or("");
             let constraint_type = match raw_ty {
                 "P" => "PRIMARY KEY",
@@ -724,10 +811,18 @@ impl DbSession for OracleSession {
                 other => other,
             }
             .to_string();
-            let status = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let status = row
+                .get(2)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let r_owner = row.get(3).and_then(|v| v.as_str()).unwrap_or("");
             let r_cons = row.get(4).and_then(|v| v.as_str()).unwrap_or("");
-            let columns = row.get(5).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let columns = row
+                .get(5)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let detail = if !r_cons.is_empty() {
                 if r_owner.is_empty() {
                     format!("REFERENCES {r_cons}")
@@ -775,14 +870,23 @@ impl DbSession for OracleSession {
         let mut list = Vec::with_capacity(res.rows.len());
         for row in res.rows {
             list.push(ConstraintDetail {
-                name: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                name: row
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 constraint_type: "FOREIGN KEY".to_string(),
-                status: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                columns: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                detail: format!(
-                    "-> {}",
-                    row.get(3).and_then(|v| v.as_str()).unwrap_or("")
-                ),
+                status: row
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                columns: row
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                detail: format!("-> {}", row.get(3).and_then(|v| v.as_str()).unwrap_or("")),
             });
         }
         Ok(list)
@@ -803,10 +907,26 @@ impl DbSession for OracleSession {
         let mut list = Vec::with_capacity(res.rows.len());
         for row in res.rows {
             list.push(TriggerDetail {
-                name: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                trigger_type: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                triggering_event: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                status: row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                name: row
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                trigger_type: row
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                triggering_event: row
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                status: row
+                    .get(3)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
         Ok(list)
@@ -827,10 +947,26 @@ impl DbSession for OracleSession {
         let mut list = Vec::with_capacity(res.rows.len());
         for row in res.rows {
             list.push(PrivilegeDetail {
-                grantee: row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                grantor: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                privilege: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                grantable: row.get(3).and_then(|v| v.as_str()).unwrap_or("NO").to_string(),
+                grantee: row
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                grantor: row
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                privilege: row
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                grantable: row
+                    .get(3)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("NO")
+                    .to_string(),
             });
         }
         Ok(list)
@@ -911,15 +1047,38 @@ impl DbSession for OracleSession {
         let obj_params: Vec<Value> = if owner_upper.is_empty() {
             vec![Value::String(pattern.clone())]
         } else {
-            vec![Value::String(pattern.clone()), Value::String(owner_upper.clone())]
+            vec![
+                Value::String(pattern.clone()),
+                Value::String(owner_upper.clone()),
+            ]
         };
         if let Ok(res) = self.rt.block_on(self.conn.query(obj_sql, &obj_params)) {
             for row in res.rows {
-                let ow = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let nm = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let ty = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let cm = row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let matched_text = if cm.is_empty() { nm.clone() } else { format!("{nm} ({cm})") };
+                let ow = row
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let nm = row
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let ty = row
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let cm = row
+                    .get(3)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let matched_text = if cm.is_empty() {
+                    nm.clone()
+                } else {
+                    format!("{nm} ({cm})")
+                };
                 hits.push(DbGrepHit {
                     owner: ow,
                     object_name: nm,
@@ -949,10 +1108,26 @@ impl DbSession for OracleSession {
         };
         if let Ok(res) = self.rt.block_on(self.conn.query(col_sql, &obj_params)) {
             for row in res.rows {
-                let ow = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let tbl = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let col = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let cm = row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ow = row
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let tbl = row
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let col = row
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let cm = row
+                    .get(3)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let matched_text = if cm.is_empty() {
                     format!("{tbl}.{col}")
                 } else {
@@ -981,9 +1156,21 @@ impl DbSession for OracleSession {
         };
         if let Ok(res) = self.rt.block_on(self.conn.query(src_sql, &obj_params)) {
             for row in res.rows {
-                let ow = row.get(0).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let nm = row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let ty = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ow = row
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let nm = row
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let ty = row
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let line = row
                     .get(3)
                     .and_then(|v| convert_value(v.clone()).display_str().parse::<usize>().ok());
@@ -1034,6 +1221,7 @@ impl DbSession for OracleSession {
             suffix.push_str(&format!(" ORDER BY {}", order_by.trim()));
         }
 
+        // ROWIDTOCHAR で行識別文字列を先行取得し、ROWID の無いビュー等では NULL へフォールバックする
         let rowid_sql = format!(
             "SELECT ROWIDTOCHAR(t.ROWID) AS \"_QUQU_ROWID\", t.* FROM {tbl_ident} t{suffix}"
         );
@@ -1055,22 +1243,23 @@ impl DbSession for OracleSession {
         rs.source_sql = Some(format!("SELECT * FROM {tbl_ident}{suffix}"));
         let mut row_keys = Vec::new();
 
-        let extract_rows = |rows: Vec<Row>, rs: &mut ResultSet, row_keys: &mut Vec<Option<RowKey>>| {
-            for row in rows {
-                let mut vals = row.into_values().into_iter();
-                let key = match vals.next() {
-                    Some(Value::String(s)) if !s.is_empty() => Some(RowKey::RowId(s)),
-                    Some(Value::RowId(r)) => match r.to_string() {
-                        Some(s) if !s.is_empty() => Some(RowKey::RowId(s)),
+        let extract_rows =
+            |rows: Vec<Row>, rs: &mut ResultSet, row_keys: &mut Vec<Option<RowKey>>| {
+                for row in rows {
+                    let mut vals = row.into_values().into_iter();
+                    let key = match vals.next() {
+                        Some(Value::String(s)) if !s.is_empty() => Some(RowKey::RowId(s)),
+                        Some(Value::RowId(r)) => match r.to_string() {
+                            Some(s) if !s.is_empty() => Some(RowKey::RowId(s)),
+                            _ => None,
+                        },
                         _ => None,
-                    },
-                    _ => None,
-                };
-                row_keys.push(key);
-                let cells = vals.map(convert_value).collect();
-                rs.push_row(cells);
-            }
-        };
+                    };
+                    row_keys.push(key);
+                    let cells = vals.map(convert_value).collect();
+                    rs.push_row(cells);
+                }
+            };
 
         extract_rows(initial.rows, &mut rs, &mut row_keys);
         let limit = if fetch_limit == 0 {
@@ -1084,9 +1273,9 @@ impl DbSession for OracleSession {
                 anyhow::bail!("ユーザー操作によりテーブル読込がキャンセルされました。");
             }
             let remaining = (limit - rs.row_count).min(500) as u32;
-            let next = self
-                .rt
-                .block_on(self.conn.fetch_more(cursor_id, &columns_info, remaining))?;
+            let next =
+                self.rt
+                    .block_on(self.conn.fetch_more(cursor_id, &columns_info, remaining))?;
             cursor_id = next.cursor_id;
             has_more = next.has_more_rows;
             if next.rows.is_empty() {
@@ -1117,7 +1306,9 @@ impl DbSession for OracleSession {
         if dmls.is_empty() {
             return Ok(0);
         }
+        // 更新トランザクション中の誤フェッチを防ぐため保持カーソルを閉じる
         self.pending_cursor = None;
+        // バッチ全体を SAVEPOINT で保護し、途中の制約違反や期待行数不一致時はバッチ前まで巻き戻す
         self.rt
             .block_on(self.conn.savepoint("ququ_grid_apply"))
             .context("Oracle SAVEPOINT 開始に失敗しました")?;
@@ -1259,8 +1450,10 @@ mod tests {
 
     #[test]
     fn builds_direct_oracle_config() {
-        let mut profile =
-            ConnectionProfile::new_template(EnvironmentTier::Development, ququ_core::DbType::Oracle);
+        let mut profile = ConnectionProfile::new_template(
+            EnvironmentTier::Development,
+            ququ_core::DbType::Oracle,
+        );
         profile.host = "db.internal".to_string();
         profile.port = 1521;
         profile.service_name = "FREEPDB1".to_string();
@@ -1279,8 +1472,10 @@ mod tests {
 
     #[test]
     fn validates_missing_direct_fields_and_resolves_tns_file() {
-        let mut prof =
-            ConnectionProfile::new_template(EnvironmentTier::Development, ququ_core::DbType::Oracle);
+        let mut prof = ConnectionProfile::new_template(
+            EnvironmentTier::Development,
+            ququ_core::DbType::Oracle,
+        );
         let creds = ConnectCredentials {
             password: Some("pw".to_string()),
         };
@@ -1351,8 +1546,14 @@ SID_ALIAS = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=10.0.0.2)(PORT=1522))(CONN
     #[test]
     fn converts_cell_value_to_oracle_bind_value() {
         use oracle_rs::types::OracleDate;
-        assert!(matches!(cell_to_oracle_value(&CellValue::Null), Value::Null));
-        assert!(matches!(cell_to_oracle_value(&CellValue::Int(42)), Value::Integer(42)));
+        assert!(matches!(
+            cell_to_oracle_value(&CellValue::Null),
+            Value::Null
+        ));
+        assert!(matches!(
+            cell_to_oracle_value(&CellValue::Int(42)),
+            Value::Integer(42)
+        ));
         assert!(matches!(
             cell_to_oracle_value(&CellValue::Decimal("123.45".into())),
             Value::Number(ref n) if n.as_str() == "123.45"
@@ -1432,8 +1633,10 @@ SID_ALIAS = (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=10.0.0.2)(PORT=1522))(CONN
         let user = std::env::var("QUQU_ORACLE_USER").unwrap();
         let password = std::env::var("QUQU_ORACLE_PASS").unwrap();
 
-        let mut profile =
-            ConnectionProfile::new_template(EnvironmentTier::Development, ququ_core::DbType::Oracle);
+        let mut profile = ConnectionProfile::new_template(
+            EnvironmentTier::Development,
+            ququ_core::DbType::Oracle,
+        );
         profile.host = host;
         profile.service_name = service;
         profile.username = user;

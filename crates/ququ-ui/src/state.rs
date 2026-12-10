@@ -354,7 +354,9 @@ pub struct SettingsDialogState {
 }
 
 /// UI 層から `ququ-app`（DB ワーカー連携層）へ発行するアクション。
+// `Connect` は接続時のみ生成され、公開バリアント形状を維持するため large_enum_variant を許容する。
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum AppAction {
     /// 指定プロファイルへ接続
     Connect {
@@ -986,6 +988,8 @@ impl UiState {
     }
 
     /// 指定インデックスのタブを複製して直後に挿入し、フォーカスを移す。
+    ///
+    /// 複製直後は元ファイルへの上書きを防ぐため `file_path` を持たせず `dirty = true` とする。
     pub fn duplicate_tab(&mut self, index: usize) {
         let Some(src) = self.tabs.get(index).cloned() else {
             return;
@@ -1006,6 +1010,8 @@ impl UiState {
     }
 
     /// 指定インデックスのタブを左へ 1 つ移動する。
+    ///
+    /// 移動元または隣接先がアクティブタブである場合、`active_tab` インデックスも同期して追従させる。
     pub fn move_tab_left(&mut self, index: usize) {
         if index > 0 && index < self.tabs.len() {
             self.tabs.swap(index - 1, index);
@@ -1018,6 +1024,8 @@ impl UiState {
     }
 
     /// 指定インデックスのタブを右へ 1 つ移動する。
+    ///
+    /// 移動元または隣接先がアクティブタブである場合、`active_tab` インデックスも同期して追従させる。
     pub fn move_tab_right(&mut self, index: usize) {
         if index + 1 < self.tabs.len() {
             self.tabs.swap(index, index + 1);
@@ -1030,6 +1038,8 @@ impl UiState {
     }
 
     /// 指定インデックスのタブを閉じる（最後の 1 タブは閉じない）。
+    ///
+    /// タブ削除後に `active_tab` が範囲外になった場合は末尾タブへクランプする。
     pub fn close_tab(&mut self, index: usize) {
         if self.tabs.len() <= 1 || index >= self.tabs.len() {
             return;
@@ -1146,5 +1156,128 @@ impl UiState {
             return None;
         }
         Some(ququ_core::compute_selection_stats(cells))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_state() -> UiState {
+        UiState::new(
+            AppConfig::default(),
+            WindowState::default(),
+            Vec::new(),
+            None,
+        )
+    }
+
+    #[test]
+    fn tab_add_duplicate_move_and_close_update_active_index() {
+        let mut st = make_state();
+        assert_eq!(st.tabs.len(), 1);
+        assert_eq!(st.active_tab, 0);
+
+        // タブ追加（空タブ・内容指定タブ）
+        st.add_new_tab();
+        assert_eq!(st.tabs.len(), 2);
+        assert_eq!(st.active_tab, 1);
+        assert_eq!(st.tabs[1].title, "Query2.sql");
+
+        st.add_tab_with_content("Custom.sql", "SELECT 42;", true);
+        assert_eq!(st.tabs.len(), 3);
+        assert_eq!(st.active_tab, 2);
+        assert!(st.tabs[2].dirty);
+
+        // タブ複製（直後に挿入され dirty = true, file_path = None になる）
+        st.duplicate_tab(0);
+        assert_eq!(st.tabs.len(), 4);
+        assert_eq!(st.active_tab, 1);
+        assert_eq!(st.tabs[1].title, "Query1.sql_copy");
+        assert!(st.tabs[1].dirty);
+        assert!(st.tabs[1].file_path.is_none());
+
+        // 範囲外インデックスの複製は無視される
+        st.duplicate_tab(99);
+        assert_eq!(st.tabs.len(), 4);
+
+        // 右移動・左移動でアクティブタブ追従と境界ガードを確認
+        st.move_tab_right(1);
+        assert_eq!(st.active_tab, 2);
+        assert_eq!(st.tabs[2].title, "Query1.sql_copy");
+
+        // 隣接タブ側を動かした際も active_tab が追従する
+        st.move_tab_left(2);
+        assert_eq!(st.active_tab, 1);
+        st.move_tab_right(0); // 0 と 1 を入れ替え → active_tab は 1 から 0 へ
+        assert_eq!(st.active_tab, 0);
+
+        // 左端・右端を超えた移動は無操作
+        st.move_tab_left(0);
+        assert_eq!(st.active_tab, 0);
+        st.move_tab_right(3);
+        assert_eq!(st.active_tab, 0);
+
+        // 末尾削除時の active_tab クランプと最後の 1 タブ保護
+        st.active_tab = 3;
+        st.close_tab(3);
+        assert_eq!(st.tabs.len(), 3);
+        assert_eq!(st.active_tab, 2);
+
+        st.close_tab(0);
+        st.close_tab(0);
+        assert_eq!(st.tabs.len(), 1);
+        // 最後の 1 タブは閉じられない
+        st.close_tab(0);
+        assert_eq!(st.tabs.len(), 1);
+        assert_eq!(st.active_tab, 0);
+    }
+
+    #[test]
+    fn unsaved_work_detects_dirty_tabs_and_uncommitted_changes() {
+        let mut st = make_state();
+        assert!(!st.has_unsaved_work());
+        assert!(st.dirty_tab_titles().is_empty());
+
+        // 未コミット変更のみある場合
+        st.uncommitted_count = 2;
+        assert!(st.has_unsaved_work());
+        assert!(st.dirty_tab_titles().is_empty());
+
+        // 未コミットが 0 でも dirty タブがあれば true
+        st.uncommitted_count = 0;
+        st.insert_into_active_editor("SELECT 1;");
+        assert!(st.has_unsaved_work());
+        assert_eq!(st.dirty_tab_titles(), vec!["Query1.sql"]);
+        assert!(st.window_title().contains("Query1.sql *"));
+
+        // 保存済みに戻すと再び false
+        st.tabs[0].dirty = false;
+        assert!(!st.has_unsaved_work());
+        assert!(st.dirty_tab_titles().is_empty());
+    }
+
+    #[test]
+    fn push_log_caps_entries_at_500_and_window_title_shows_profile_badge() {
+        let mut st = make_state();
+        assert!(st.window_title().starts_with("(未接続) - QuQuSQL"));
+
+        let mut prof =
+            ConnectionProfile::new_template(EnvironmentTier::Production, ququ_core::DbType::Oracle);
+        prof.name = "PROD_DB".to_string();
+        prof.host = "prod.example".to_string();
+        prof.service_name = "ORCL".to_string();
+        st.active_profile = Some(prof);
+        assert!(st.is_production());
+        let title = st.window_title();
+        assert!(title.contains("PROD_DB"));
+        assert!(title.contains("QuQuSQL"));
+
+        for i in 0..520 {
+            st.push_log(format!("SELECT {i}"), "ok".to_string(), false, Some(1));
+        }
+        assert_eq!(st.logs.len(), 500);
+        assert_eq!(st.logs.first().unwrap().sql, "SELECT 20");
+        assert_eq!(st.logs.last().unwrap().sql, "SELECT 519");
     }
 }

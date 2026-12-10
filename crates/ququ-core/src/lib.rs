@@ -53,8 +53,8 @@ pub use metadata::{
 };
 pub use profile::{
     AppConfig, ConnectCredentials, ConnectionProfile, CustomThemeFile, DbType, EnvironmentTier,
-    FilterHistory, KeymapConfig, OracleConnectMode, QueryHistoryEntry, SqlLibNode, StoragePaths,
-    WindowState, scan_sql_lib_dir,
+    FilterHistory, KeymapConfig, OracleConnectMode, QueryHistoryEntry, SqlLibNode, SslMode,
+    StoragePaths, WindowState, scan_sql_lib_dir,
 };
 pub use result_set::{ColumnMeta, QueryLogEntry, QueryOutcome, ResultSet};
 pub use spec_export::{

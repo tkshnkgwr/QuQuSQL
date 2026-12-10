@@ -10,9 +10,24 @@ use crate::{CellValue, ColumnMeta, SqlDialect};
 /// Excel 互換の TSV テキストを行・列の 2 次元文字列配列に分解する。
 ///
 /// ダブルクォートで囲まれたセル内改行や `""` エスケープ、CRLF / LF / CR 改行に対応し、
-/// 末尾の余分な改行 1 つ分は空行として扱わない。
+/// 末尾の余分な改行 1 つ分は空行として扱いません。
+///
+/// # 引数
+/// - `text`: クリップボードなどから取得した TSV テキスト
+///
+/// # 戻り値
+/// 行ごとのセル文字列ベクタ（空入力の場合は空の `Vec`）。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::parse_tsv;
+///
+/// let rows = parse_tsv("1\t\"a\nb\"\r\n2\t\"x\"\"y\"\r\n");
+/// assert_eq!(rows, vec![vec!["1", "a\nb"], vec!["2", "x\"y"]]);
+/// ```
 pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
-    // 末尾の単独改行を除去（Excel のコピー時は末尾に \r\n が付く）
+    // 1. Excel のコピー終端には `\r\n` が付与されるため、末尾の単独改行を 1 回だけ剥がす
     let normalized = text
         .strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
@@ -27,6 +42,7 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
     let mut current_row: Vec<String> = Vec::new();
     let mut current_cell = String::new();
     let mut in_quotes = false;
+    // セル先頭の `"` のみをクォート開始として解釈するための状態フラグ
     let mut at_cell_start = true;
     let mut chars = normalized.chars().peekable();
 
@@ -34,12 +50,14 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
         if in_quotes {
             if ch == '"' {
                 if chars.peek() == Some(&'"') {
+                    // `""` はエスケープされたリテラル `"`
                     chars.next();
                     current_cell.push('"');
                 } else {
                     in_quotes = false;
                 }
             } else if ch == '\r' {
+                // クォート内の CRLF / CR は内部表現として `\n` に正規化する
                 if chars.peek() == Some(&'\n') {
                     chars.next();
                 }
@@ -127,6 +145,8 @@ fn push_tsv_field(out: &mut String, val: &CellValue) {
 }
 
 /// カラム定義と行データから CSV 文字列を生成する（ヘッダ行あり）。
+///
+/// [`export_csv_with_header`] に `include_header = true` を渡すショートカットです。
 pub fn export_csv<'a, R>(columns: &[ColumnMeta], rows: R) -> String
 where
     R: IntoIterator<Item = Vec<&'a CellValue>>,
@@ -135,6 +155,8 @@ where
 }
 
 /// カラム定義と行データから CSV 文字列を生成する（ヘッダ行出力の有無を選択可能）。
+///
+/// `NULL` セルは空欄として出力し、`,`・`"`・改行を含む値は RFC 4180 準拠でダブルクォート囲み・`""` エスケープします。
 pub fn export_csv_with_header<'a, R>(
     columns: &[ColumnMeta],
     rows: R,
@@ -197,6 +219,22 @@ where
 }
 
 /// SQL リテラル表現へ整形する（プレビュー表示および INSERT 文エクスポート用）。
+///
+/// # 引数
+/// - `val`: 変換対象の [`CellValue`]
+/// - `dialect`: バイナリリテラル形式等を切り替える [`SqlDialect`]
+///
+/// # 戻り値
+/// 方言に応じた SQL リテラル文字列。非有限浮動小数点（`NaN` / `Inf`）は安全のため `NULL` になります。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::{CellValue, SqlDialect, format_sql_literal};
+///
+/// assert_eq!(format_sql_literal(&CellValue::Text("a'b".into()), SqlDialect::Oracle), "'a''b'");
+/// assert_eq!(format_sql_literal(&CellValue::Null, SqlDialect::Sqlite), "NULL");
+/// ```
 pub fn format_sql_literal(val: &CellValue, dialect: SqlDialect) -> String {
     match val {
         CellValue::Null => "NULL".to_string(),
@@ -230,26 +268,55 @@ pub fn format_sql_literal(val: &CellValue, dialect: SqlDialect) -> String {
                 let _ = write!(hex, "{b:02X}");
             }
             match dialect {
-                SqlDialect::Sqlite => format!("X'{hex}'"),
+                SqlDialect::Sqlite | SqlDialect::Mysql => format!("X'{hex}'"),
                 SqlDialect::Oracle => format!("HEXTORAW('{hex}')"),
+                SqlDialect::Postgres => format!("E'\\\\x{hex}'"),
+                SqlDialect::Mssql => format!("0x{hex}"),
             }
         }
     }
 }
 
 /// SQL 識別子（テーブル名・列名）を必要最小限にクォートする。
+///
+/// ASCII 英数字とアンダースコアのみで構成され先頭が数字でない場合はそのまま返し、
+/// スペース・日本語・記号・数字始まりの場合は対象 DB 方言の区切り文字で囲みエスケープします。
+///
+/// # 引数
+/// - `ident`: テーブル名や列名などの識別子
+/// - `dialect`: クォート記号（`"..."` / `` `...` `` / `[...]`）を決定する [`SqlDialect`]
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::{SqlDialect, quote_identifier};
+///
+/// assert_eq!(quote_identifier("USER_ID", SqlDialect::Oracle), "USER_ID");
+/// assert_eq!(quote_identifier("社員名", SqlDialect::Oracle), "\"社員名\"");
+/// assert_eq!(quote_identifier("user name", SqlDialect::Mysql), "`user name`");
+/// assert_eq!(quote_identifier("user name", SqlDialect::Mssql), "[user name]");
+/// ```
 pub fn quote_identifier(ident: &str, dialect: SqlDialect) -> String {
     let clean = ident.trim();
-    let is_simple = !clean.is_empty()
-        && clean
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    // 安全な単純識別子（英数字・`_` のみで数字始まりでない）のみクォートを省略する
+    let is_simple =
+        !clean.is_empty() && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if is_simple && !clean.starts_with(|c: char| c.is_ascii_digit()) {
         clean.to_string()
     } else {
-        let escaped = clean.replace('"', "\"\"");
         match dialect {
-            SqlDialect::Sqlite | SqlDialect::Oracle => format!("\"{escaped}\""),
+            SqlDialect::Sqlite | SqlDialect::Oracle | SqlDialect::Postgres => {
+                let escaped = clean.replace('"', "\"\"");
+                format!("\"{escaped}\"")
+            }
+            SqlDialect::Mysql => {
+                let escaped = clean.replace('`', "``");
+                format!("`{escaped}`")
+            }
+            SqlDialect::Mssql => {
+                let escaped = clean.replace(']', "]]");
+                format!("[{escaped}]")
+            }
         }
     }
 }
@@ -278,7 +345,10 @@ where
             .map(|cell| format_sql_literal(cell, dialect))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(out, "INSERT INTO {quoted_table} ({col_list}) VALUES ({vals});");
+        let _ = writeln!(
+            out,
+            "INSERT INTO {quoted_table} ({col_list}) VALUES ({vals});"
+        );
     }
     out
 }
@@ -358,6 +428,22 @@ impl Default for ExportOptions {
 }
 
 /// 文字列を指定文字コードのバイト列へエンコードする。
+///
+/// # 引数
+/// - `text`: エンコード元の UTF-8 文字列
+/// - `encoding`: 出力先の [`ExportEncoding`]
+///
+/// # 戻り値
+/// BOM（必要な場合）を含むエンコード済みバイト列。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::{ExportEncoding, encode_export_bytes};
+///
+/// let bom_utf8 = encode_export_bytes("A", ExportEncoding::Utf8Bom);
+/// assert_eq!(bom_utf8, vec![0xEF, 0xBB, 0xBF, b'A']);
+/// ```
 pub fn encode_export_bytes(text: &str, encoding: ExportEncoding) -> Vec<u8> {
     match encoding {
         ExportEncoding::Utf8 => text.as_bytes().to_vec(),
@@ -458,6 +544,15 @@ where
 }
 
 /// 選択セル値一覧から SQL の `IN (...)` 句を生成する（NULL は除外、重複は除去）。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::{CellValue, SqlDialect, export_in_clause};
+///
+/// let vals = [CellValue::Int(10), CellValue::Null, CellValue::Int(10), CellValue::Int(20)];
+/// assert_eq!(export_in_clause(vals.iter(), SqlDialect::Oracle), "IN (10, 20)");
+/// ```
 pub fn export_in_clause<'a, I>(values: I, dialect: SqlDialect) -> String
 where
     I: IntoIterator<Item = &'a CellValue>,
@@ -526,8 +621,7 @@ where
     let escape_md = |s: &str| -> String {
         s.replace('|', "\\|")
             .replace("\r\n", "<br>")
-            .replace('\n', "<br>")
-            .replace('\r', "<br>")
+            .replace(['\n', '\r'], "<br>")
     };
 
     let mut out = String::new();
@@ -588,10 +682,13 @@ mod tests {
         let row1 = [CellValue::Int(1), CellValue::Text("O'Reilly, Inc.".into())];
         let row2 = [CellValue::Int(2), CellValue::Null];
 
-        let csv = export_csv(&cols, [
-            row1.iter().collect::<Vec<_>>(),
-            row2.iter().collect::<Vec<_>>(),
-        ]);
+        let csv = export_csv(
+            &cols,
+            [
+                row1.iter().collect::<Vec<_>>(),
+                row2.iter().collect::<Vec<_>>(),
+            ],
+        );
         assert_eq!(csv, "ID,NOTE\n1,\"O'Reilly, Inc.\"\n2,\n");
 
         let sql = export_insert_sql(
@@ -627,7 +724,10 @@ mod tests {
         let r2 = [CellValue::Int(1), CellValue::Null];
         let r3 = [CellValue::Int(2), CellValue::Text("C".into())];
 
-        let in_clause = export_in_clause([&r1[0], &r2[0], &r3[0], &CellValue::Null], SqlDialect::Sqlite);
+        let in_clause = export_in_clause(
+            [&r1[0], &r2[0], &r3[0], &CellValue::Null],
+            SqlDialect::Sqlite,
+        );
         assert_eq!(in_clause, "IN (1, 2)");
 
         let json = export_json(&cols, [r1.iter().collect(), r2.iter().collect()]);
@@ -651,5 +751,101 @@ mod tests {
         assert_eq!(custom, "'ID';'NAME'\n'2';'C'\n");
         let bytes = encode_export_bytes("AB", ExportEncoding::Utf8Bom);
         assert_eq!(bytes, vec![0xEF, 0xBB, 0xBF, b'A', b'B']);
+    }
+
+    #[test]
+    fn quotes_identifiers_and_bytes_across_all_dialects() {
+        assert_eq!(
+            quote_identifier("user name", SqlDialect::Postgres),
+            "\"user name\""
+        );
+        assert_eq!(quote_identifier("my`col", SqlDialect::Mysql), "`my``col`");
+        assert_eq!(quote_identifier("my]col", SqlDialect::Mssql), "[my]]col]");
+
+        let bin = CellValue::Bytes(vec![0xDE, 0xAD].into());
+        assert_eq!(
+            format_sql_literal(&bin, SqlDialect::Postgres),
+            "E'\\\\xDEAD'"
+        );
+        assert_eq!(format_sql_literal(&bin, SqlDialect::Mysql), "X'DEAD'");
+        assert_eq!(format_sql_literal(&bin, SqlDialect::Mssql), "0xDEAD");
+        assert_eq!(
+            format_sql_literal(&bin, SqlDialect::Oracle),
+            "HEXTORAW('DEAD')"
+        );
+        assert_eq!(format_sql_literal(&bin, SqlDialect::Sqlite), "X'DEAD'");
+    }
+
+    #[test]
+    fn handles_edge_cases_for_tsv_json_markdown_and_encodings() {
+        // 空入力や末尾改行種別の違い
+        assert!(parse_tsv("").is_empty());
+        assert!(parse_tsv("\r\n").is_empty());
+        assert_eq!(
+            parse_tsv("a\tb\nc\td\n"),
+            vec![vec!["a", "b"], vec!["c", "d"]]
+        );
+        assert_eq!(
+            parse_tsv("\"line1\rline2\"\tplain\r"),
+            vec![vec!["line1\nline2", "plain"]]
+        );
+
+        // 識別子の特殊文字・日本語・先頭数字・空文字
+        assert_eq!(quote_identifier("123col", SqlDialect::Oracle), "\"123col\"");
+        assert_eq!(
+            quote_identifier("売上金額", SqlDialect::Postgres),
+            "\"売上金額\""
+        );
+        assert_eq!(quote_identifier("a\"b", SqlDialect::Sqlite), "\"a\"\"b\"");
+        assert_eq!(quote_identifier("", SqlDialect::Oracle), "\"\"");
+
+        // 非有限浮動小数点と非数値 Decimal
+        assert_eq!(
+            format_sql_literal(&CellValue::Float(f64::NAN), SqlDialect::Sqlite),
+            "NULL"
+        );
+        assert_eq!(
+            format_sql_literal(&CellValue::Decimal("NaN_text".into()), SqlDialect::Sqlite),
+            "'NaN_text'"
+        );
+
+        // CSV ヘッダなし / TSV 出力 / Markdown 空カラム
+        let cols = vec![ColumnMeta {
+            name: "COL|1".into(),
+            data_type: "TEXT".into(),
+            nullable: true,
+        }];
+        let row = [CellValue::Text("x\ty".into())];
+        assert_eq!(
+            export_csv_with_header(&cols, [row.iter().collect()], false),
+            "x\ty\n"
+        );
+        assert_eq!(
+            export_tsv(&cols, [row.iter().collect()], true),
+            "COL|1\n\"x\ty\"\n"
+        );
+        assert_eq!(
+            export_markdown(&[], std::iter::empty::<Vec<&CellValue>>()),
+            ""
+        );
+        assert_eq!(
+            export_in_clause([&CellValue::Null], SqlDialect::Sqlite),
+            "IN ()"
+        );
+
+        // JSON 変換: NaN, i64 超過 Decimal, 列メタデータ不足時のフォールバック
+        let json_row = [
+            CellValue::Float(f64::INFINITY),
+            CellValue::Decimal("999999999999999999999999".into()),
+        ];
+        let json = export_json(&cols, [json_row.iter().collect()]);
+        assert!(json.contains("\"COL|1\": null"));
+        assert!(json.contains("\"col_1\": \"999999999999999999999999\""));
+
+        // UTF-16 LE BOM / Shift_JIS / EUC-JP エンコード確認
+        let utf16 = encode_export_bytes("AB", ExportEncoding::Utf16LeBom);
+        assert_eq!(utf16, vec![0xFF, 0xFE, b'A', 0x00, b'B', 0x00]);
+        assert!(!encode_export_bytes("日本語", ExportEncoding::ShiftJis).is_empty());
+        assert!(!encode_export_bytes("日本語", ExportEncoding::EucJp).is_empty());
     }
 }

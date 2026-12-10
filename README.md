@@ -2,84 +2,87 @@
 
 # ⚡ QuQuSQL
 
-**Rust + `egui` で構築する、超高速・省メモリなネイティブ SQL エディタ＆テーブル直接編集ツール**
+**An Ultra-Fast, Low-Memory Native SQL Editor & Direct Table Editing Tool Built with Rust + `egui`**
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg)](https://www.rust-lang.org)
-[![Version](https://img.shields.io/badge/version-v0.1.0--beta-brightgreen.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-v0.1.1--beta-brightgreen.svg)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://github.com/tkshnkgwr/QuQuSQL)
+
+[English](./README.md) | [日本語](./README_JA.md)
 
 </div>
 
 ---
 
-## 背景と開発方針
+## Background & Design Philosophy
 
-**QuQuSQL (Quick Query SQL Tools)** は、データベース開発・運用・データメンテナンスの現場で「毎日ストレスなく使える」ことを最優先に設計された、Rust 製デスクトップ SQL クライアントです。
+**QuQuSQL (Quick Query SQL Tools)** is a Rust-based desktop SQL client engineered with one top priority: **stress-free daily usability** in database development, operations, and data maintenance workflows.
 
-従来の重い Electron / JVM ベースの高機能ツールや、別アプリ間を行き来してログイン再入力・ウィンドウ切替を行う運用から脱却し、**1 つのセッション・1 つのトランザクション上で、SQL 実行からテーブルデータの直接編集までを軽快かつ安全に完結させること**を目指して一から開発しています。
+Instead of relying on heavy Electron / JVM tools or switching between separate apps with repeated logins and window juggling, QuQuSQL is built from the ground up to let you **execute SQL and edit table data directly—fast and safely—within a single session and a single transaction**.
 
-* **開発体制**:
-  Rust による設計・実装は、AI（Gemini）と協働しながら進めています。
-* **現在のステータス**:
-  現在はベータ版（`v0.1.0-beta`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）、および Phase 4（DB 内 Grep・単票ビュー・長文/LOB 編集ダイアログ・更新可能ビュー/仮想列判定・外部テーマ＆キーマップカスタマイズ）の全計画フェーズが実装済みです。
-* **Pure Rust & 安全第一**:
-  Oracle Instant Client を必要としない Pure Rust 接続（`oracle-rs`）と SQLite（`rusqlite` bundled）を採用し、パスワード非保存・手動トランザクション徹底・本番環境ガードを標準で備えています。
-
----
-
-## 📌 概要
-
-`QuQuSQL` は、**Rust** と **`egui` (`eframe` / `glow`)** によって構築された、単一バイナリ配布可能な軽量 SQL 開発＆データメンテナンスツールです。
-
-高情報密度な **2×2 スプリットペイン** により、一画面で **SQL エディタ・結果グリッド・オブジェクト一覧・カラム詳細・実行ログ** をすべて見渡せる実務特化レイアウトを採用しています。
+* **Development Approach**:
+  The Rust architecture and implementation are developed in active collaboration with AI (Gemini).
+* **Current Status**:
+  Currently in beta (`v0.1.1-beta`). All planned features across Phase 1 (MVP foundation, SQL execution, object browser, production safeguards), Phase 2 (direct table editing, `SAVEPOINT`-protected batch apply, range copy/aggregation, Zed-style tab bar), Phase 3 (advanced OSqlEdit features, code completion, SQL formatting, Explain Plan, bind variables, batch table specification export, execution history & SQL library), Phase 4 (in-DB grep, single-record form view, long-text/LOB editing dialog, updatable view / virtual column detection, external themes & keymap customization), and **Phase 5-0 (multi-DBMS common foundation: dialect abstraction, connection profile/form extensions, and error line extraction)** are implemented. Phase 5-1 and beyond (individual DBMS driver crates for PostgreSQL / MySQL / SQL Server) are planned for future releases.
+* **Pure Rust & Safety First**:
+  Uses Pure Rust Oracle connectivity (`oracle-rs`) requiring no Oracle Instant Client alongside bundled SQLite (`rusqlite 0.43`), with password-less profile storage, strict manual transactions, and built-in production environment guards.
 
 ---
 
-## ✨ 主な特徴
+## 📌 Overview
 
-- 🚀 **超高速起動・省メモリ・0% アイドル CPU (`egui` + `mimalloc`)**:
-  - ネイティブバイナリと `egui` のリアクティブ描画により、操作時や非同期応答時のみ再描画し、待機時の CPU 使用率 0% を目指した軽量設計です。
-  - `ResultSet` を 1 次元フラット配列＋コンパクト型（`CompactString` による高精度 `NUMBER` 保持）で管理し、仮想スクロールにより大量データでも軽快に動作します。
-- 🔌 **Instant Client 不要の Pure Rust DB 接続**:
-  - **Oracle Database**: Pure Rust ドライバ `oracle-rs` により外部 DLL 依存なしで接続。`tnsnames.ora` の簡易パース、`ROWID` を用いた安全な行特定、メタデータ取得に対応。
-  - **SQLite**: `rusqlite` (`bundled`) を同梱し、外部 DB 環境なしでも即座にローカル検証・データ編集が可能。
-- 📝 **Zed 風マルチタブ SQL エディタ & 実行支援**:
-  - 左右横移動ボタン（`←` / `→`）・横スクロール・各タブの閉じるボタン（`×`）・未保存マーク・アプリ終了時の未保存 SQL 警告に対応。
-  - 行番号表示、SQL キーワードハイライト、検索＆置換バー、カーソル位置の単文実行／選択範囲実行／スクリプト順次実行をサポート。
-- 🗂️ **高情報密度 2×2 レイアウト & オブジェクトブラウザ**:
-  - テーブル・ビュー一覧とカラム詳細（型・長さ `len`・NULL 可否・コメント）を一画面で閲覧可能。
-  - 右クリックメニューから「DDL を取得」「SELECT 文を挿入 (全項目)」「カラム名をコピー」「全カラム名をコピー」「グリッドで開く」を即座に実行できます。
-  - DDL 実行時はサイドバーのオブジェクト一覧を自動更新します。
-- ✏️ **Excel ライクなテーブル直接編集 & 最小差分パラメータ化 DML**:
-  - セルのインライン編集（ダブルクリック / `F2`）、`NULL` 設定（`Del`）、行の追加・複製・削除マーク、ステップ単位の Undo / Redo に対応。
-  - 変更内容に応じたセル着色（更新・挿入・削除）により編集箇所を一目で把握できます。
-  - 変更された列のみを対象としたパラメータ化 `UPDATE` / `DELETE` / `INSERT`（SQLite `?n` / Oracle `CHARTOROWID(:n)`）を生成し、**適用前 SQL プレビュー確認モーダル** で内容を確認してから反映できます。
-- 📋 **矩形範囲選択・リアルタイム集計・Excel 親和コピペ & エクスポート**:
-  - マウスドラッグ・`Shift+クリック`・行番号 `#` / 列ヘッダクリックで複数セルを矩形選択。
-  - 選択範囲のセル数・数値件数・合計・平均・最小・最大をステータスバーへリアルタイム集計表示。
-  - TSV / CSV コピー（カラム名あり／なし両対応）、TSV ペースト、CSV / TSV / `INSERT` 文ファイル出力に対応。
-- 🛡️ **徹底した誤操作防止 & セキュリティ設計**:
-  - **パスワード非保存**: 接続プロファイル（`connections.toml`）にはパスワードを保存せず、接続時に都度入力・使用後はメモリをゼロクリアします。
-  - **手動トランザクション徹底**: 自動 `COMMIT` を行わず、明示的な `Commit` / `Rollback` 操作のみで確定・取消を行います。
-  - **SAVEPOINT 保護適用**: グリッド編集の適用は `SAVEPOINT` 保護下かつ厳密 1 行検証で行い、不整合が発生した場合はバッチ全体を自動ロールバックします。
-  - **本番環境ガード**: 環境区分（`Local` / `Development` / `Staging` / `Production`）に応じた視覚識別、本番接続時の赤系警告バナー表示、Read-Only 初期接続、`WHERE` 句なし `UPDATE` / `DELETE` 実行時のキャンセル優先確認モーダルを備えています。
+`QuQuSQL` is a lightweight, single-binary-distributable SQL development and data maintenance tool built with **Rust** and **`egui 0.38` (`eframe` / `glow`)**.
+
+Its high-information-density **2×2 split-pane layout** lets you view the **SQL editor, result grid, object list, column details, and execution log** all on a single screen tailored for practical daily workflows.
 
 ---
 
-## 🏗️ ワークスペース構成
+## ✨ Key Features
 
-`ququ-ui` から `ququ-db` への直接依存を禁止し、非同期 DB ワーカーを介して UI スレッドと DB 通信を完全に分離する 7 クレート構成を採用しています。
+- 🚀 **Ultra-Fast Startup, Low Memory & 0% Idle CPU (`egui 0.38` + `mimalloc`)**:
+  - Native binary execution combined with `egui`'s reactive rendering repaints only on user interaction or asynchronous responses, targeting 0% CPU usage at idle.
+  - Manages `ResultSet` as a flat 1D array with compact cell types (preserving high-precision `NUMBER` values via `CompactString`) and virtual scrolling for smooth performance even on massive datasets.
+- 🔌 **Instant-Client-Free Pure Rust DB Connectivity & Multi-DBMS Foundation**:
+  - **Oracle Database**: Connects via the Pure Rust `oracle-rs` driver with zero external DLL dependencies. Supports lightweight `tnsnames.ora` parsing, safe row identification via `ROWID`, and metadata retrieval.
+  - **SQLite**: Bundles `rusqlite 0.43` (`bundled`), enabling instant local verification and data editing without any external database server.
+  - **Multi-DBMS Foundation (Phase 5-0 Complete)**: Common abstractions for `DbType`, `SqlDialect`, dialect-aware DML generation, dynamic connection dialog forms, and error-line parsers are already in place for PostgreSQL / MySQL / SQL Server (driver crate implementations planned in Phase 5-1+).
+- 📝 **Zed-Style Multi-Tab SQL Editor & Execution Support**:
+  - Supports horizontal scroll buttons (`←` / `→`), horizontal scrolling, per-tab close buttons (`×`), unsaved indicators, and unsaved SQL warnings on exit.
+  - Provides line numbers, SQL keyword syntax highlighting, a find-and-replace bar, and single-statement execution at cursor / selection execution / sequential script execution.
+- 🗂️ **High-Density 2×2 Layout & Object Browser**:
+  - Inspect table/view lists and column details (type, length `len`, nullability, comments) on one screen.
+  - Right-click context menu for instant "Get DDL", "Insert SELECT Statement (All Columns)", "Copy Column Name", "Copy All Column Names", and "Open in Grid".
+  - Automatically refreshes the sidebar object list when DDL statements are executed.
+- ✏️ **Excel-Like Direct Table Editing & Minimal-Diff Parameterized DML**:
+  - Supports inline cell editing (double-click / `F2`), `NULL` assignment (`Del`), row insertion/duplication/deletion marking, and step-by-step Undo / Redo.
+  - Color-codes cells by edit state (updated, inserted, deleted) so changes are immediately visible.
+  - Generates parameterized `UPDATE` / `DELETE` / `INSERT` statements targeting only modified columns (SQLite `?n` / Oracle `CHARTOROWID(:n)`) and lets you review everything in a **Pre-Apply SQL Preview Confirmation Modal** before applying.
+- 📋 **Rectangular Range Selection, Real-Time Aggregation, Excel-Friendly Copy/Paste & Export**:
+  - Select rectangular cell ranges via mouse drag, `Shift+Click`, or row `#` / column header clicks.
+  - Displays cell count, numeric count, sum, average, min, and max in real time on the status bar.
+  - Supports TSV / CSV copy (with or without column headers), TSV paste, and CSV / TSV / `INSERT` SQL file export.
+- 🛡️ **Comprehensive Safeguards & Security-First Design**:
+  - **No Password Storage**: Connection profiles (`connections.toml`) never store passwords; passwords are entered per connection and zeroized in memory after use.
+  - **Strict Manual Transactions**: Never auto-commits; changes are confirmed or discarded solely through explicit `Commit` / `Rollback` actions.
+  - **SAVEPOINT-Protected Apply**: Grid edits are applied under `SAVEPOINT` protection with strict single-row verification, automatically rolling back the entire batch if any inconsistency occurs.
+  - **Production Environment Guard**: Provides environment-tier visual identification (`Local` / `Development` / `Staging` / `Production`), a persistent red warning banner on production connections, Read-Only initial connections, and a cancel-focused confirmation modal for `UPDATE` / `DELETE` statements without a `WHERE` clause.
+
+---
+
+## 🏗️ Workspace Architecture
+
+`ququ-ui` is strictly prohibited from depending directly on `ququ-db`, enforcing a 7-crate architecture that completely separates the UI thread from DB communication through an asynchronous DB worker.
 
 ```mermaid
 graph TD
-    App["ququ-app (デスクトップ本体・フォント/ランタイム初期化)"]
-    UI["ququ-ui (egui 2x2 UI・エディタ・結果/編集グリッド・ダイアログ)"]
-    DbSqlite["ququ-db-sqlite (SQLite ドライバ: rusqlite bundled)"]
-    DbOracle["ququ-db-oracle (Oracle ドライバ: Pure Rust oracle-rs)"]
-    Db["ququ-db (DbDriver/DbSession トレイト・非同期 DB ワーカー)"]
-    Sql["ququ-sql (トークナイザ・文分割・危険 DML 検知・最小差分 DML 生成)"]
-    Core["ququ-core (ResultSet・EditableTableData・エクスポート・設定/tnsnames)"]
+    App["ququ-app (Desktop Binary & Font/Runtime Init)"]
+    UI["ququ-ui (egui 0.38 2x2 UI, Editor, Result/Edit Grid, Dialogs)"]
+    DbSqlite["ququ-db-sqlite (SQLite Driver: rusqlite 0.43 bundled)"]
+    DbOracle["ququ-db-oracle (Oracle Driver: Pure Rust oracle-rs)"]
+    Db["ququ-db (DbDriver/DbSession Traits & Async DB Worker)"]
+    Sql["ququ-sql (Tokenizer, Splitter, Dangerous DML Check, Minimal-Diff DML Gen)"]
+    Core["ququ-core (ResultSet, EditableTableData, Export, Config/tnsnames)"]
 
     App --> UI
     App --> DbSqlite
@@ -97,101 +100,102 @@ graph TD
     Sql --> Core
 ```
 
-| クレート名 | 責務と役割 | ワークスペース内依存 |
+| Crate | Responsibilities & Roles | Workspace Dependencies |
 | :--- | :--- | :--- |
-| `ququ-core` | 省メモリ `ResultSet`、直接編集モデル (`EditableTableData` / `GridPatch`)、CSV/TSV/INSERT 出力、接続設定・`tnsnames.ora` パーサ | なし |
-| `ququ-sql` | SQL トークナイザ・文分割・`StatementKind` 判定、`WHERE` なし危険 DML 検知、最小差分パラメータ化 DML 生成 | `ququ-core` |
-| `ququ-db` | `DbDriver` / `DbSession` 抽象トレイト、UI 非ブロッキングの非同期 DB ワーカー | `ququ-core`, `ququ-sql` |
-| `ququ-db-sqlite` | SQLite ドライバ実装（`rusqlite` bundled、手動トランザクション、`SAVEPOINT` 保護適用） | `ququ-core`, `ququ-db` |
-| `ququ-db-oracle` | Oracle Database ドライバ実装（Pure Rust `oracle-rs`、`ROWID` 編集、メタデータ取得） | `ququ-core`, `ququ-db` |
-| `ququ-ui` | `egui` 2×2 レイアウト、SQL エディタ、仮想結果グリッド／編集グリッド、オブジェクトブラウザ、安全確認ダイアログ | `ququ-core`, `ququ-sql` |
-| `ququ-app` | アプリケーション本体エントリポイント（`eframe` + `mimalloc` + Windows 日本語フォント初期化） | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
+| `ququ-core` | Low-memory `ResultSet`, direct editing model (`EditableTableData` / `GridPatch`), CSV/TSV/INSERT export, connection profiles, `tnsnames.ora` parser, multi-DBMS dialect definitions | None |
+| `ququ-sql` | SQL tokenizer, statement splitter, `StatementKind` detection, `WHERE`-less dangerous DML detection, multi-DBMS minimal-diff parameterized DML generation | `ququ-core` |
+| `ququ-db` | `DbDriver` / `DbSession` abstraction traits, non-blocking asynchronous DB worker | `ququ-core`, `ququ-sql` |
+| `ququ-db-sqlite` | SQLite driver implementation (`rusqlite 0.43` bundled, manual transactions, `SAVEPOINT`-protected apply) | `ququ-core`, `ququ-db` |
+| `ququ-db-oracle` | Oracle Database driver implementation (Pure Rust `oracle-rs`, `ROWID` editing, metadata retrieval) | `ququ-core`, `ququ-db` |
+| `ququ-ui` | `egui 0.38` 2×2 layout, SQL editor, virtual result/edit grids, object browser, safety confirmation dialogs | `ququ-core`, `ququ-sql` |
+| `ququ-app` | Application entrypoint (`eframe 0.38` + `mimalloc` + Windows Japanese font initialization) | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
 
 ---
 
-## 🚀 インストール・ビルド・テスト
+## 🚀 Installation, Build & Testing
 
-### 前提条件
+### Prerequisites
 - **OS**: Windows 10 / 11 (`x86_64`)
-- **Rust**: Rust 1.85 以上（Edition 2024 対応）
-- **Oracle Instant Client**: **不要**
+- **Rust**: Rust 1.85+ (Edition 2024 support)
+- **Oracle Instant Client**: **Not required**
 
-### インストール (`cargo install`)
+### Installation (`cargo install`)
 
-ビルド済みバイナリ（`QuQuSQL.exe`）を `%USERPROFILE%\.cargo\bin` にインストールします。インストール後はどのディレクトリからでも `QuQuSQL` コマンドで起動できます。
+Installs the compiled binary (`QuQuSQL.exe`) into `%USERPROFILE%\.cargo\bin`, allowing you to launch `QuQuSQL` from any directory.
 
 ```powershell
-# ローカルリポジトリからインストール
+# Install from local repository
 cargo install --path crates/ququ-app
 
-# GitHub (最新 main) から直接インストール
+# Install directly from GitHub (latest main)
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app
 
-# バージョンタグを指定してインストール（例: v0.1.0-beta）
-cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.0-beta ququ-app
+# Install a specific version tag (e.g. v0.1.1-beta)
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.1-beta ququ-app
 
-# 既存インストールを最新版へ上書き更新
+# Force-update an existing installation to the latest version
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app --force
 
-# 起動
+# Launch
 QuQuSQL
 
-# アンインストール
+# Uninstall
 cargo uninstall ququ-app
 ```
 
-### ローカルビルド・起動
+### Local Build & Run
 
 ```powershell
-# リポジトリのクローン
+# Clone repository
 git clone https://github.com/tkshnkgwr/QuQuSQL.git
 cd QuQuSQL
 
-# ワークスペース全体のビルド
+# Build entire workspace
 cargo build --workspace
 
-# アプリケーションの起動（ハイブリッド最適化プロファイルによりデバッグ時も軽快に動作）
+# Run application (fast even in debug mode thanks to the hybrid optimization profile)
 cargo run -p ququ-app
 
-# リリース用単一バイナリのビルド（target/release/QuQuSQL.exe）
+# Build single release binary (target/release/QuQuSQL.exe)
 cargo build -p ququ-app --release
 ```
 
-### テスト・品質チェック
+### Tests & Quality Checks
 
 ```powershell
-# 全クレートの単体・結合テストを実行（Oracle 実機テストを除く）
+# Run unit and integration tests across all crates (excluding live Oracle tests)
 cargo test --workspace --all-targets
 
-# Doctest の実行
+# Run doctests
 cargo test --workspace --doc
 
-# Clippy 静的解析（警告ゼロを確認）
+# Run Clippy static analysis (verify zero warnings)
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ---
 
-## 📚 ドキュメント
+## 📚 Documentation
 
-詳細な仕様・画面設計・アーキテクチャ・テスト計画は [Docs/README.md](./Docs/README.md) にまとめています。
+Detailed specifications, UI designs, architecture, and test plans are organized in [Docs/README.md](./Docs/README.md) (English Hub: [Docs/en/README.md](./Docs/en/README.md)).
 
-| ドキュメント | 内容 |
+| Document | Description |
 | :--- | :--- |
-| [SPECIFICATION.md](./Docs/SPECIFICATION.md) | 製品要件・非機能要件・機能仕様・Phase 1〜4 ロードマップ |
-| [GUI_DESIGN.md](./Docs/GUI_DESIGN.md) | 2×2 スプリットペイン構成・グリッド視覚フィードバック・ショートカット一覧 |
-| [ARCHITECTURE.md](./Docs/ARCHITECTURE.md) | Cargo Workspace 構成・省メモリデータ構造・非同期ワーカー設計 |
-| [SETTINGS_DESIGN.md](./Docs/SETTINGS_DESIGN.md) | Windows 標準ディレクトリ・`config.toml` / `connections.toml` 仕様 |
-| [DEVELOPMENT.md](./Docs/DEVELOPMENT.md) | 環境構築・ハイブリッド最適化プロファイル・クレート境界規約 |
-| [TESTING.md](./Docs/TESTING.md) | クレート別テスト方針・パフォーマンス検証基準 |
-| [SECURITY.md](./Docs/SECURITY.md) | メモリ安全性・パスワード非保存・本番環境誤操作防止ポリシー |
-| [CHANGELOG.md](./Docs/CHANGELOG.md) | Keep a Changelog / SemVer 準拠の変更履歴 |
+| [SPECIFICATION.md](./Docs/en/SPECIFICATION.md) | Product requirements, non-functional goals, feature specs, and Phase 1–4 roadmap |
+| [GUI_DESIGN.md](./Docs/en/GUI_DESIGN.md) | 2×2 split-pane layout, grid visual feedback, and keyboard shortcuts |
+| [ARCHITECTURE.md](./Docs/en/ARCHITECTURE.md) | Cargo Workspace structure, low-memory data structures, and async worker design |
+| [SETTINGS_DESIGN.md](./Docs/en/SETTINGS_DESIGN.md) | Windows standard directories and `config.toml` / `connections.toml` specifications |
+| [MULTI_DBMS_ROADMAP.md](./Docs/en/MULTI_DBMS_ROADMAP.md) | PostgreSQL / MySQL / SQL Server common foundation (Phase 5-0 complete) & phased roadmap |
+| [DEVELOPMENT.md](./Docs/en/DEVELOPMENT.md) | Environment setup, hybrid optimization profile, and crate boundary rules |
+| [TESTING.md](./Docs/en/TESTING.md) | Per-crate testing strategy and performance verification criteria |
+| [SECURITY.md](./Docs/en/SECURITY.md) | Memory safety, zero-password-storage policy, and production safeguard policies |
+| [CHANGELOG.md](./Docs/en/CHANGELOG.md) | Changelog following Keep a Changelog and SemVer |
 
 ---
 
-## 📄 ライセンス
+## 📄 License
 
-本プロジェクトは **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)** のもとで公開されています。
+This project is licensed under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)**.
 
 ```text
 Copyright (c) 2026 tkshnkgwr

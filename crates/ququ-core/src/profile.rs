@@ -91,14 +91,95 @@ pub enum DbType {
     Sqlite,
     /// Pure Rust ドライバ経由の Oracle Database
     Oracle,
+    /// Pure Rust ドライバ経由の PostgreSQL（Phase 5-1 以降で接続実装予定）
+    Postgres,
+    /// Pure Rust ドライバ経由の MySQL / MariaDB（Phase 5-2 以降で接続実装予定）
+    Mysql,
+    /// Pure Rust ドライバ経由の SQL Server（Phase 5-3 以降で接続実装予定）
+    Mssql,
 }
 
 impl DbType {
+    /// 対応しているすべての RDBMS 種別一覧を返す。
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Sqlite,
+            Self::Oracle,
+            Self::Postgres,
+            Self::Mysql,
+            Self::Mssql,
+        ]
+    }
+
     /// UI 表示用の RDBMS 名を返す。
     pub fn label(self) -> &'static str {
         match self {
             Self::Sqlite => "SQLite",
             Self::Oracle => "Oracle",
+            Self::Postgres => "PostgreSQL",
+            Self::Mysql => "MySQL",
+            Self::Mssql => "SQL Server",
+        }
+    }
+
+    /// この DB 種別に対応する SQL 方言を返す。
+    pub fn to_dialect(self) -> crate::SqlDialect {
+        match self {
+            Self::Sqlite => crate::SqlDialect::Sqlite,
+            Self::Oracle => crate::SqlDialect::Oracle,
+            Self::Postgres => crate::SqlDialect::Postgres,
+            Self::Mysql => crate::SqlDialect::Mysql,
+            Self::Mssql => crate::SqlDialect::Mssql,
+        }
+    }
+
+    /// 既定の接続ポート番号を返す（ファイルベースの SQLite は `0`）。
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Sqlite => 0,
+            Self::Oracle => 1521,
+            Self::Postgres => 5432,
+            Self::Mysql => 3306,
+            Self::Mssql => 1433,
+        }
+    }
+
+    /// 接続時にパスワード入力が必要かどうかを返す。
+    pub fn requires_password(self) -> bool {
+        !matches!(self, Self::Sqlite)
+    }
+
+    /// ファイルベース（ローカルファイルパス指定）の DB かどうかを返す。
+    pub fn is_file_based(self) -> bool {
+        matches!(self, Self::Sqlite)
+    }
+}
+
+/// TLS / SSL 接続モード（PostgreSQL / MySQL / SQL Server 共通）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SslMode {
+    /// 暗号化を使用しない
+    Disable,
+    /// 可能であれば TLS を使用し、未対応なら平文接続を許容する
+    #[default]
+    Prefer,
+    /// TLS 接続を必須とする
+    Require,
+}
+
+impl SslMode {
+    /// すべての SSL モード一覧を返す。
+    pub fn all() -> &'static [Self] {
+        &[Self::Disable, Self::Prefer, Self::Require]
+    }
+
+    /// UI 表示用のラベルを返す。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disable => "無効 (Disable)",
+            Self::Prefer => "優先 (Prefer)",
+            Self::Require => "必須 (Require)",
         }
     }
 }
@@ -147,6 +228,18 @@ pub struct ConnectionProfile {
     /// SQLite データベースファイルパス（`:memory:` も可）
     #[serde(default)]
     pub file_path: String,
+    /// 接続先データベース名（PostgreSQL / MySQL / SQL Server 用）
+    #[serde(default)]
+    pub database: String,
+    /// TLS / SSL 接続モード（PostgreSQL / MySQL / SQL Server 用）
+    #[serde(default)]
+    pub ssl_mode: SslMode,
+    /// 自己署名証明書等のサーバー証明書検証をスキップするか（検証環境向けオプトイン）
+    #[serde(default)]
+    pub trust_server_certificate: bool,
+    /// SQL Server 名前付きインスタンス名（省略時はホスト・ポートで接続）
+    #[serde(default)]
+    pub instance_name: String,
     /// 接続ユーザー名
     #[serde(default)]
     pub username: String,
@@ -172,22 +265,34 @@ impl ConnectionProfile {
     /// 環境区分と DB 種別に応じたデフォルト値を持つ新規プロファイルを生成する。
     pub fn new_template(env: EnvironmentTier, db_type: DbType) -> Self {
         Self {
-            id: format!(
-                "conn-{}",
-                chrono::Local::now().format("%Y%m%d%H%M%S%3f")
-            ),
+            id: format!("conn-{}", chrono::Local::now().format("%Y%m%d%H%M%S%3f")),
             name: match db_type {
                 DbType::Sqlite => "新規SQLite接続".to_string(),
                 DbType::Oracle => "新規Oracle接続".to_string(),
+                DbType::Postgres => "新規PostgreSQL接続".to_string(),
+                DbType::Mysql => "新規MySQL接続".to_string(),
+                DbType::Mssql => "新規SQL Server接続".to_string(),
             },
             env,
             db_type,
             connect_mode: OracleConnectMode::Direct,
             host: "127.0.0.1".to_string(),
-            port: 1521,
-            service_name: "FREEPDB1".to_string(),
+            port: db_type.default_port(),
+            service_name: if db_type == DbType::Oracle {
+                "FREEPDB1".to_string()
+            } else {
+                String::new()
+            },
             tns_name: String::new(),
             file_path: String::new(),
+            database: match db_type {
+                DbType::Postgres => "postgres".to_string(),
+                DbType::Mssql => "master".to_string(),
+                _ => String::new(),
+            },
+            ssl_mode: SslMode::default(),
+            trust_server_certificate: false,
+            instance_name: String::new(),
             username: String::new(),
             read_only: env.default_read_only(),
             accent_color: env.default_accent_hex().to_string(),
@@ -236,6 +341,26 @@ impl ConnectionProfile {
                     format!("{}@{}", self.username, db)
                 }
             }
+            DbType::Postgres | DbType::Mysql | DbType::Mssql => {
+                let host_part =
+                    if self.db_type == DbType::Mssql && !self.instance_name.trim().is_empty() {
+                        format!("{}\\{}", self.host, self.instance_name.trim())
+                    } else if self.port > 0 {
+                        format!("{}:{}", self.host, self.port)
+                    } else {
+                        self.host.clone()
+                    };
+                let target = if self.database.trim().is_empty() {
+                    host_part
+                } else {
+                    format!("{host_part}/{}", self.database.trim())
+                };
+                if self.username.is_empty() {
+                    target
+                } else {
+                    format!("{}@{target}", self.username)
+                }
+            }
         }
     }
 }
@@ -251,6 +376,8 @@ impl Drop for ConnectCredentials {
     fn drop(&mut self) {
         if let Some(ref mut pw) = self.password {
             // 安全のためメモリ上のパスワードを 0 で上書きしてから解放する
+            // SAFETY: 書き込む値 `0u8` は有効な ASCII/UTF-8 バイト（NUL）であり、
+            // 直後に `pw.clear()` で長さを 0 に戻すため `String` の UTF-8 不変条件を破らない。
             unsafe {
                 for b in pw.as_bytes_mut() {
                     std::ptr::write_volatile(b, 0);
@@ -449,8 +576,21 @@ impl Default for WindowState {
 impl WindowState {
     /// マルチモニタ構成変更などでウィンドウが画面外へ迷子にならないよう座標を検証・補正する。
     ///
+    /// # 引数
+    /// - `monitor_size`: 現在のプライマリモニタ等の解像度 `(幅, 高さ)`（取得不可時は `None`）
+    ///
+    /// # 仕様
     /// - 極端に大きい負座標（Windows 最小化時の `-32000` 等）や非有限値は破棄して `None` を返す。
     /// - モニタ解像度が判明している場合は画面内に少なくとも 120×80 px 以上収まるようクランプする。
+    ///
+    /// # 使用例
+    ///
+    /// ```
+    /// use ququ_core::WindowState;
+    ///
+    /// let ws = WindowState { x: Some(-32000.0), y: Some(-32000.0), ..Default::default() };
+    /// assert_eq!(ws.sanitized_position(Some((1920.0, 1080.0))), None);
+    /// ```
     pub fn sanitized_position(&self, monitor_size: Option<(f32, f32)>) -> Option<(f32, f32)> {
         let (x, y) = (self.x?, self.y?);
         if !x.is_finite() || !y.is_finite() {
@@ -503,6 +643,18 @@ impl FilterHistory {
     }
 
     /// 指定テーブルの `WHERE` 句および `ORDER BY` 句を履歴の先頭へ記録する（空文字は無視・重複は先頭へ移動）。
+    ///
+    /// 1 テーブルあたりの最大保持件数は [`Self::MAX_PER_TABLE`]（20 件）です。
+    ///
+    /// # 使用例
+    ///
+    /// ```
+    /// use ququ_core::FilterHistory;
+    ///
+    /// let mut hist = FilterHistory::default();
+    /// hist.record("SCOTT", "EMP", "SAL > 1000", "EMPNO ASC");
+    /// assert_eq!(hist.where_entries("scott", "emp"), &["SAL > 1000".to_string()]);
+    /// ```
     pub fn record(&mut self, owner: &str, table_name: &str, where_clause: &str, order_by: &str) {
         let key = Self::table_key(owner, table_name);
         let w = where_clause.trim();
@@ -659,13 +811,22 @@ impl StoragePaths {
     }
 
     /// 実行ログを日別ファイル（`ququsql_YYYYMMDD.log`）へ追記する。
-    pub fn append_auto_log(&self, timestamp: &str, target: &str, sql: &str, summary: &str) -> std::io::Result<()> {
+    pub fn append_auto_log(
+        &self,
+        timestamp: &str,
+        target: &str,
+        sql: &str,
+        summary: &str,
+    ) -> std::io::Result<()> {
         let dir = self.log_dir();
         fs::create_dir_all(&dir)?;
         let date_tag = chrono::Local::now().format("%Y%m%d").to_string();
         let path = dir.join(format!("ququsql_{date_tag}.log"));
         use std::io::Write as _;
-        let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
         writeln!(file, "-- {timestamp} [{target}]")?;
         writeln!(file, "{sql}")?;
         writeln!(file, "{summary}")?;
@@ -782,6 +943,9 @@ pub enum SqlLibNode {
 }
 
 /// 指定ディレクトリ配下の `.sql` / `.txt` ファイルを再帰的に走査してツリーを構築する。
+///
+/// 各階層ではサブディレクトリを名前昇順に先頭へ配置し、続けて `.sql` / `.txt` ファイルを名前昇順で配置します。
+/// 指定ディレクトリが存在しない・読み取れない場合は空の `Vec` を返します。
 pub fn scan_sql_lib_dir(root: &Path) -> Vec<SqlLibNode> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
@@ -893,5 +1057,90 @@ mod tests {
             hist.order_entries("main", "users"),
             &["id DESC".to_string()]
         );
+    }
+
+    #[test]
+    fn deserializes_legacy_profile_and_formats_multi_dbms_targets() {
+        let legacy_toml = r#"
+id = "legacy-1"
+name = "旧形式プロファイル"
+env = "development"
+db_type = "oracle"
+host = "db.example.local"
+port = 1521
+service_name = "ORCL"
+username = "devuser"
+"#;
+        let parsed: ConnectionProfile = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(parsed.database, "");
+        assert_eq!(parsed.ssl_mode, SslMode::Prefer);
+        assert!(!parsed.trust_server_certificate);
+        assert_eq!(parsed.instance_name, "");
+
+        assert_eq!(DbType::Postgres.default_port(), 5432);
+        assert_eq!(DbType::Mysql.default_port(), 3306);
+        assert_eq!(DbType::Mssql.default_port(), 1433);
+        assert!(!DbType::Sqlite.requires_password());
+        assert!(DbType::Postgres.requires_password());
+        assert_eq!(DbType::Mysql.to_dialect(), crate::SqlDialect::Mysql);
+
+        let mut pg = ConnectionProfile::new_template(EnvironmentTier::Local, DbType::Postgres);
+        pg.username = "app".to_string();
+        assert_eq!(pg.display_target(), "app@127.0.0.1:5432/postgres");
+
+        let mut mssql = ConnectionProfile::new_template(EnvironmentTier::Staging, DbType::Mssql);
+        mssql.host = "sqlhost".to_string();
+        mssql.instance_name = "SQLEXPRESS".to_string();
+        mssql.username = "sa".to_string();
+        assert_eq!(mssql.display_target(), "sa@sqlhost\\SQLEXPRESS/master");
+    }
+
+    #[test]
+    fn filter_history_truncates_at_max_and_scans_sql_lib_and_storage() {
+        let mut hist = FilterHistory::default();
+        for i in 0..25 {
+            hist.record("", "ITEMS", &format!("id = {i}"), "");
+        }
+        let entries = hist.where_entries("", "items");
+        assert_eq!(entries.len(), FilterHistory::MAX_PER_TABLE);
+        assert_eq!(entries[0], "id = 24");
+
+        let base = std::env::temp_dir().join(format!("ququ_profile_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let paths = StoragePaths {
+            config_dir: base.join("config"),
+            cache_dir: base.join("cache"),
+        };
+
+        let cfg = AppConfig::default();
+        paths.save_config(&cfg).unwrap();
+        assert_eq!(paths.load_config().default_fetch_limit, 1000);
+
+        let sample_path = paths.save_sample_theme().unwrap();
+        assert!(sample_path.is_file());
+        assert_eq!(paths.list_theme_names(), vec!["nord_sample".to_string()]);
+        assert_eq!(
+            paths.load_custom_theme("nord_sample").unwrap().name,
+            "Nord Sample"
+        );
+        assert!(paths.load_custom_theme("   ").is_none());
+
+        // SQL ライブラリ走査（.sql/.txt のみ対象、ディレクトリ先頭）
+        let lib_dir = paths.sql_lib_dir();
+        fs::create_dir_all(lib_dir.join("sub")).unwrap();
+        fs::write(lib_dir.join("b.sql"), "SELECT 1;").unwrap();
+        fs::write(lib_dir.join("a.txt"), "note").unwrap();
+        fs::write(lib_dir.join("ignore.png"), "bin").unwrap();
+        fs::write(lib_dir.join("sub").join("inner.SQL"), "SELECT 2;").unwrap();
+
+        let tree = scan_sql_lib_dir(&lib_dir);
+        assert_eq!(tree.len(), 3);
+        assert!(
+            matches!(&tree[0], SqlLibNode::Dir { name, children, .. } if name == "sub" && children.len() == 1)
+        );
+        assert!(matches!(&tree[1], SqlLibNode::File { name, .. } if name == "a.txt"));
+        assert!(matches!(&tree[2], SqlLibNode::File { name, .. } if name == "b.sql"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

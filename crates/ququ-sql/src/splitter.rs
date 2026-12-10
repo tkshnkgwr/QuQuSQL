@@ -13,15 +13,35 @@ pub struct SqlStatement<'a> {
 }
 
 /// セミコロン `;` 区切りで SQL 文を分割する（文字列リテラル・コメント内の `;` は無視）。
+///
+/// 先頭のコメント・空白のみの行や、文を伴わない余分な `;`（`SELECT 1;;` 等）はスキップされ、
+/// 末尾の `;` が省略された最終文も正しく抽出されます。
+///
+/// # 引数
+/// - `sql`: 複数の SQL 文を含むスクリプト文字列
+///
+/// # 戻り値
+/// 抽出された [`SqlStatement`] の一覧。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::split_statements;
+///
+/// let stmts = split_statements("-- comment;\nSELECT 'a;b' FROM dual;\nSELECT 2");
+/// assert_eq!(stmts.len(), 2);
+/// assert_eq!(stmts[0].sql, "SELECT 'a;b' FROM dual");
+/// assert_eq!(stmts[1].sql, "SELECT 2");
+/// ```
 pub fn split_statements(sql: &str) -> Vec<SqlStatement<'_>> {
     let tokens = tokenize(sql);
     let mut statements = Vec::new();
+    // 最初の非空白・非コメントトークンが現れた位置を文開始位置とする
     let mut stmt_start: Option<usize> = None;
     let mut last_non_ws_end: usize = 0;
 
     for token in &tokens {
-        let is_semicolon =
-            token.kind == TokenKind::Punctuation && &sql[token.range.clone()] == ";";
+        let is_semicolon = token.kind == TokenKind::Punctuation && &sql[token.range.clone()] == ";";
 
         if is_semicolon {
             if let Some(start) = stmt_start.take() {
@@ -63,7 +83,23 @@ pub fn split_statements(sql: &str) -> Vec<SqlStatement<'_>> {
 
 /// カーソル位置（バイトオフセット）を含む 1 文を返す。
 ///
-/// セミコロンの直後や文末の空白にカーソルがある場合は直前の文を優先する。
+/// # 引数
+/// - `sql`: スクリプト全体文字列
+/// - `byte_offset`: エディタのカーソル位置（バイトオフセット。`sql.len()` を超えていても安全にクランプ）
+///
+/// # 戻り値
+/// カーソルに対応する [`SqlStatement`]。有効な SQL 文が 1 つもない場合は `None`。
+/// セミコロンの直後（`range.end + 1`）や文と文の間の空白では直前の文を優先し、先頭より前なら最初の文を返します。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::statement_at_offset;
+///
+/// let script = "SELECT 1; SELECT 2;";
+/// let pos = script.find("SELECT 2").unwrap();
+/// assert_eq!(statement_at_offset(script, pos).unwrap().sql, "SELECT 2");
+/// ```
 pub fn statement_at_offset(sql: &str, byte_offset: usize) -> Option<SqlStatement<'_>> {
     let statements = split_statements(sql);
     if statements.is_empty() {
@@ -137,6 +173,29 @@ UPDATE emp SET name = 'x;y' WHERE id = 1;
         assert_eq!(
             statement_at_offset(sql, between).unwrap().sql,
             "SELECT 1 FROM dual"
+        );
+    }
+
+    #[test]
+    fn handles_empty_redundant_semicolons_and_japanese_offsets() {
+        assert!(split_statements("").is_empty());
+        assert!(split_statements(";;; \n ;").is_empty());
+        assert!(statement_at_offset("", 0).is_none());
+
+        let sql = "/* 先頭コメント */\nSELECT 'あ;い' FROM 社員; SELECT 'う' FROM 部署;";
+        let stmts = split_statements(sql);
+        assert_eq!(stmts.len(), 2);
+        assert_eq!(stmts[0].sql, "SELECT 'あ;い' FROM 社員");
+        assert_eq!(stmts[1].sql, "SELECT 'う' FROM 部署");
+
+        // 先頭コメント位置や範囲外オフセットでもパニックせず妥当な文を返す
+        assert_eq!(
+            statement_at_offset(sql, 0).unwrap().sql,
+            "SELECT 'あ;い' FROM 社員"
+        );
+        assert_eq!(
+            statement_at_offset(sql, usize::MAX).unwrap().sql,
+            "SELECT 'う' FROM 部署"
         );
     }
 }

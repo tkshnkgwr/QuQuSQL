@@ -43,12 +43,12 @@ graph TD
     APP --> DB
     APP --> ORA
     APP --> SQLITE
-    APP --> SQL
     APP --> CORE
 
     UI --> CORE
     UI --> SQL
 
+    DB --> SQL
     DB --> CORE
     ORA --> DB
     ORA --> CORE
@@ -79,7 +79,7 @@ graph TD
 - **エンコーディング & エクスポート**:
   - `encoding_rs` を用いた Shift_JIS / EUC-JP / UTF-8 の高速自動判別・変換。
   - CSV / TSV（RFC 4180＋Excel 互換改行エスケープ）のストリーミング読み書き。
-  - **テーブル仕様書ジェネレータ**: 複数テーブルのメタデータ（カラム・インデックス・制約・コメント）から、Pure Rust の **`rust_xlsxwriter`** を用いた Excel（`.xlsx`）定義書および Markdown（`.md`）定義書を高速生成。
+  - **テーブル仕様書ジェネレータ**: 複数テーブルのメタデータ（カラム・インデックス・制約・コメント）から、外部ライブラリ非依存の **独自 Pure Rust `.xlsx` 生成（`ququ-core::spec_export`）** を用いた Excel（`.xlsx`）定義書および Markdown（`.md`）・CSV・HTML 定義書を高速生成。
 - **接続プロファイル・設定**:
   - TOML 形式での軽量設定保存、環境識別カラー設定、`tnsnames.ora` パーサ。
 
@@ -106,7 +106,7 @@ graph TD
   - UI スレッドとは独立した専用ワーカースレッド上で DB セッションを保持。
   - 通信は `crossbeam-channel` で `DbCommand` / `DbEvent` をやり取りし、イベント到着時のみ `egui::Context::request_repaint()` を呼ぶ。
   - `DbEvent::QueryFinished` には `is_ddl: bool` を含め、DDL 実行成功時にサイドバー表示中であれば自動でオブジェクト一覧を再読込する。
-  - キャンセル要求時はドライバ固有のキャンセル手段（将来拡張）を別スレッドから発行可能にする。
+  - キャンセル要求時はドライバ固有のキャンセル手段（SQLite `InterruptHandle` / Oracle バッチ中断等）を別スレッドから発行可能にしている。
 - **Oracle ドライバ戦略 (`ququ-db-oracle`) — Pure Rust 方式に確定**:
   - **`oracle-rs`** を採用し、Oracle Instant Client（OCI/ODPI-C DLL）への外部依存を完全に排除した単一バイナリ構成とする。
   - `tokio` ベースのネイティブ非同期通信により、UI スレッドを一切ブロックせず、高速起動・省メモリを実現する。
@@ -114,10 +114,10 @@ graph TD
   - `DbDriver` / `DbSession` トレイト境界は維持するため、万が一将来的に別バックエンドが必要になっても UI・コア層への影響なく差し替え可能。
 
 ### 3.4 `ququ-ui`
-- **高速 SQL エディタウィジェット（段階移行方式に確定）**:
-  - **Phase 1**: `egui::TextEdit` ＋カスタム `Layouter`（シンタックスハイライト）で迅速に MVP を立ち上げ、日本語 IME 入力や基本編集の軽快さを確保。
-  - **Phase 3**: 大規模テキスト・矩形選択・行番号・ルーラー・不可視文字の精密描画に対応するため、**`ropey`（Rope データ構造）をバックエンドに持つ独自エディタ**へ移行し、可視行のみ `Galley` を生成・キャッシュして数万行でも 60 FPS を維持。
-  - 日本語 IME（`winit` の `Ime::Preedit` / `Ime::Commit`）の候補ウィンドウ位置追従を確実にサポート。
+- **高速 SQL エディタウィジェット（段階移行方式）**:
+  - **現行実装**: `egui::TextEdit` ＋カスタム `Layouter`（シンタックスハイライト）を基盤に、独自ハイライト・括弧対応・現在行ハイライト・カラムルーラー・不可視文字可視化・`Alt + Shift + 矢印` 矩形選択・日本語 IME 入力を軽快にサポート。
+  - **将来検討候補**: 数万行超の大規模テキストやマウス `Alt + ドラッグ` 矩形選択をさらに高速化するため、**`ropey`（Rope データ構造）をバックエンドに持つ独自エディタ**への移行余地を残している（可視行のみ `Galley` を生成・キャッシュして 60 FPS を維持）。
+  - 日本語 IME（`winit` の `Ime::Preedit` / `Ime::Commit`）の候補ウィンドウ位置追従をサポート。
 - **超高速仮想グリッドウィジェット（OSqlGrid コア）**:
   - 固定行高による完全仮想スクロール（画面内に見える 30〜50 行 × 可視列のみ描画）。
   - 描画ループ内での `String` ヒープ確保を徹底排除（スタックバッファやキャッシュ済み文字列スライスを利用）。
@@ -149,9 +149,9 @@ graph TD
 
 ## 5. 確定した主要技術方針
 
-1. **対応 DBMS（決定済み）**: **Oracle + SQLite** の 2 系統。
+1. **対応 DBMS（決定済み）**: 現行ドライバ実装は **Oracle + SQLite** の 2 系統（Phase 5-0 で PostgreSQL / MySQL / SQL Server の共通基盤を整備済み、各ドライバ実装は Phase 5-1 以降で計画。詳細は [MULTI_DBMS_ROADMAP.md](./MULTI_DBMS_ROADMAP.md) を参照）。
 2. **Oracle 接続方式（決定済み）**: **Pure Rust 方式（`oracle-rs`）**。Instant Client 不要の単一バイナリ構成。
-3. **エディタ実装アプローチ（決定済み）**: **`egui::TextEdit` からの段階移行**（Phase 1 は `TextEdit`＋カスタム `Layouter`、Phase 3 で `ropey` 独自エディタへ移行）。
+3. **エディタ実装アプローチ（決定済み）**: **`egui::TextEdit` からの段階移行**（現行は `egui::TextEdit` ＋カスタム `Layouter`・独自ハイライト・矩形選択を実装済み、大規模ファイル向け `ropey` 独自エディタは将来検討候補）。
 4. **初期スコープ整理（決定済み）**: PL/SQL 支援・マクロ機能は初期対象外、パスワードは都度入力、デフォルト文字コードは UTF-8、実行計画はインデントテキスト出力。
 5. **ターゲット OS（決定済み）**: まずは **Windows 10 / 11 (x86_64)** 対応から開始。
 6. **セッション・描画・データ規約（決定済み）**: **1 ウィンドウ ＝ 1 接続**（OSqlEdit 方式）、描画バックエンドは **`glow`**、SQL 区切りは **セミコロン `;`**、初期フェッチ上限 **1,000 行**、`DATE` 表示は **ISO 形式**、`NUMBER` は **厳密保持（`Decimal(CompactString)`）**（詳細は [TODO.md](./TODO.md) を参照）。

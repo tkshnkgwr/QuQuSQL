@@ -41,6 +41,18 @@ impl CellValue {
     }
 
     /// 描画や比較向けの表示文字列（借用または新規生成）を返す。
+    ///
+    /// - `Null` は `"<NULL>"`
+    /// - `Bytes` は先頭 32 バイトのみ 16 進プレビュー（超過時は `...` 付き）を生成します。
+    ///
+    /// # 使用例
+    ///
+    /// ```
+    /// use ququ_core::CellValue;
+    ///
+    /// assert_eq!(CellValue::Null.display_str().as_ref(), "<NULL>");
+    /// assert_eq!(CellValue::Float(3.0).display_str().as_ref(), "3.0");
+    /// ```
     pub fn display_str(&self) -> Cow<'_, str> {
         match self {
             Self::Null => Cow::Borrowed("<NULL>"),
@@ -113,8 +125,8 @@ fn format_iso_datetime_into(raw: &str, pattern: &str, buf: &mut String) {
     }
 
     let bytes = raw.as_bytes();
-    // 最低限 "YYYY-MM-DD" (10 バイト) を満たさない場合はそのまま返す
-    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    // 最低限 "YYYY-MM-DD" (ASCII 10 バイト) を満たさない場合はそのまま返す
+    if bytes.len() < 10 || !bytes[..10].is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' {
         buf.push_str(raw);
         return;
     }
@@ -122,7 +134,10 @@ fn format_iso_datetime_into(raw: &str, pattern: &str, buf: &mut String) {
     let yyyy = &raw[0..4];
     let mm = &raw[5..7];
     let dd = &raw[8..10];
-    let (hh, mi, ss) = if bytes.len() >= 19 && (bytes[10] == b' ' || bytes[10] == b'T') {
+    let (hh, mi, ss) = if bytes.len() >= 19
+        && bytes[..19].is_ascii()
+        && (bytes[10] == b' ' || bytes[10] == b'T')
+    {
         (&raw[11..13], &raw[14..16], &raw[17..19])
     } else {
         ("00", "00", "00")
@@ -240,5 +255,62 @@ mod tests {
 
         dt.write_display_into_with_date_format(&mut buf, "YYYY/MM/DD");
         assert_eq!(buf, "2026/11/27");
+    }
+
+    #[test]
+    fn handles_large_blob_preview_float_edge_cases_and_iso_t_datetime() {
+        // 32 バイト超の BLOB は省略記号 "..." が付く
+        let large_blob = CellValue::Bytes(vec![0xAB; 40].into());
+        let disp = large_blob.display_str();
+        assert!(disp.starts_with("<BLOB 40B: "));
+        assert!(disp.ends_with("...>"));
+
+        // Float 境界（整数値相当は .0 付与、小数や極大値はそのまま）
+        assert_eq!(CellValue::Float(5.0).display_str().as_ref(), "5.0");
+        assert_eq!(CellValue::Float(1.25).display_str().as_ref(), "1.25");
+        assert!(
+            CellValue::Float(1e16)
+                .display_str()
+                .contains("10000000000000000")
+        );
+
+        // ISO T 区切り・日付のみ・不正文字列
+        let mut buf = String::new();
+        CellValue::DateTime("2026-01-02T03:04:05".into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH:MI:SS");
+        assert_eq!(buf, "2026/01/02 03:04:05");
+
+        CellValue::DateTime("2026-01-02".into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH:mm:ss");
+        assert_eq!(buf, "2026/01/02 00:00:00");
+
+        CellValue::DateTime("short".into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD");
+        assert_eq!(buf, "short");
+    }
+
+    #[test]
+    fn datetime_formatting_does_not_panic_on_multibyte_input() {
+        let mut buf = String::new();
+
+        // 日付部の先頭 10 バイト以内にマルチバイト文字が混在してもスライス境界パニックしないこと
+        let bad_date = "2026-01-あ";
+        CellValue::DateTime(bad_date.into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD");
+        assert_eq!(buf, bad_date);
+
+        let bad_prefix = "あa-01-02";
+        CellValue::DateTime(bad_prefix.into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD");
+        assert_eq!(buf, bad_prefix);
+
+        // 日付部は有効でも時刻部（19 バイト目まで）にマルチバイト文字が混在した場合、時刻は 00:00:00 へフォールバックすること
+        CellValue::DateTime("2026-01-02 あああ".into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH:MI:SS");
+        assert_eq!(buf, "2026/01/02 00:00:00");
+
+        CellValue::DateTime("2026-01-02T12:あ:00".into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH:MI:SS");
+        assert_eq!(buf, "2026/01/02 00:00:00");
     }
 }

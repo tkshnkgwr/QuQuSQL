@@ -2,7 +2,7 @@
 
 現在の実装状況と仕様書（[SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)）をコードベースと照合し、**残りの細かなブラッシュアップ候補・将来バックログ**と**完了済み項目**を整理しています。
 
-> **現在の到達点**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズが完了済みです！
+> **現在の到達点 (`v0.1.1-beta`)**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズに加え、**Phase 5-0（マルチ DBMS 共通基盤整備）** が完了済みです！
 
 ---
 
@@ -22,6 +22,7 @@
 
 ## 2. 将来検討バックログ（初期スコープ外）
 
+- [ ] **マルチ DBMS 対応（PostgreSQL / MySQL / SQL Server）**: Phase 5-0 共通基盤整備完了・Phase 5-1 以降は将来実装予定（[MULTI_DBMS_ROADMAP.md](./MULTI_DBMS_ROADMAP.md) 参照）
 - [ ] **PL/SQL 開発支援（Oracle）**: `DBMS_OUTPUT` 出力・コンパイルエラー行ジャンプ・パッケージ編集
 - [ ] **OS 資格情報ストア連携**: Windows Credential Manager 等によるパスワード暗号化保存（オプトイン）
 - [ ] **DB サーバー監視ダッシュボード**: セッション・ロック・表領域監視
@@ -31,7 +32,11 @@
 
 ## 3. 完了済みアーカイブ
 
-### Phase 4：運用強化・拡張（完了）
+### Phase 5-0：マルチ DBMS 共通基盤整備（v0.1.1-beta 完了）
+- [x] **方言抽象化・プロファイル拡張 (`ququ-core`)**: `DbType` / `SqlDialect` に `Postgres` / `Mysql` / `Mssql` を追加し、`to_dialect()` / `default_port()` / `requires_password()` / `is_file_based()` を集約。`ConnectionProfile` へ `database` / `ssl_mode`（`SslMode`） / `trust_server_certificate` / `instance_name` を `#[serde(default)]` で後方互換追加。`export`（`quote_identifier` / `format_sql_literal`）の 5 方言対応。
+- [x] **差分 DML 生成・UI 5 方言対応 (`ququ-sql`, `ququ-ui`)**: `dml_gen`（プレースホルダ・`ctid` / `ROWID` / PK）の 5 方言対応、接続ダイアログ動的フォーム切替、実行ログのエラー行ジャンプパーサ 5 方言対応を実装。
+
+### Phase 4：運用強化・拡張（v0.1.0-beta 完了）
 - [x] **DB 内 Grep (`ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui`, `ququ-app`)**:
   - Oracle（`ALL_OBJECTS` / `ALL_TAB_COMMENTS` / `ALL_TAB_COLUMNS` / `ALL_COL_COMMENTS` / `ALL_SOURCE` 行番号付き）および SQLite（`sqlite_master` 定義ソース＋全テーブルカラム名）のキーワード横断検索
   - 下部「DB Grep」タブから結果閲覧・オブジェクト名挿入・DDL 取得へ即遷移

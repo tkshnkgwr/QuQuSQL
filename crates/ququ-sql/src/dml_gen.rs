@@ -10,11 +10,14 @@ use ququ_core::{
     format_sql_literal, quote_identifier,
 };
 
-/// プレースホルダ文字列（SQLite は `?n`、Oracle は `:n`）を返す。
+/// プレースホルダ文字列（SQLite は `?n`、Oracle は `:n`、PostgreSQL は `$n`、MySQL は `?`、MSSQL は `@Pn`）を返す。
 fn placeholder(dialect: SqlDialect, one_based_idx: usize) -> String {
     match dialect {
         SqlDialect::Sqlite => format!("?{one_based_idx}"),
         SqlDialect::Oracle => format!(":{one_based_idx}"),
+        SqlDialect::Postgres => format!("${one_based_idx}"),
+        SqlDialect::Mysql => "?".to_string(),
+        SqlDialect::Mssql => format!("@P{one_based_idx}"),
     }
 }
 
@@ -72,6 +75,20 @@ fn build_row_where_clause(
                     format!("ROWID = CHARTOROWID({preview_lit})"),
                 ))
             }
+            SqlDialect::Postgres => {
+                let ph = placeholder(SqlDialect::Postgres, start_param_idx);
+                let val = CellValue::Text(rowid_str.as_str().into());
+                let preview_lit = format_sql_literal(&val, SqlDialect::Postgres);
+                Ok((
+                    format!("ctid = {ph}::tid"),
+                    vec![val],
+                    format!("ctid = {preview_lit}::tid"),
+                ))
+            }
+            SqlDialect::Mysql | SqlDialect::Mssql => Err(format!(
+                "行 {} は ROWID 非対応の DB 方言のため主キーが必要です",
+                row + 1
+            )),
         },
         RowKey::PrimaryKey(pairs) => {
             if pairs.is_empty() {
@@ -98,11 +115,7 @@ fn build_row_where_clause(
                     params.push(val.clone());
                 }
             }
-            Ok((
-                sql_parts.join(" AND "),
-                params,
-                preview_parts.join(" AND "),
-            ))
+            Ok((sql_parts.join(" AND "), params, preview_parts.join(" AND ")))
         }
         RowKey::NewRow(_) => Err(format!(
             "行 {} は新規行キーであり、既存行の WHERE 句を生成できません",
@@ -114,7 +127,40 @@ fn build_row_where_clause(
 /// [`EditableTableData`] と [`GridPatch`] から反映用のパラメータ化 DML リストを生成する。
 ///
 /// 生成順は「1. 既存行の DELETE -> 2. 変更列のみ最小限の UPDATE -> 3. 新規行の INSERT」。
-/// どの生成文もバインドパラメータを使用し、リテラル連結のプレビュー SQL を併せて構築する。
+/// どの生成文もバインドパラメータを使用し、リテラル連結のプレビュー SQL を併せて構築します。
+///
+/// # エラー条件
+/// - 更新・削除対象行に `RowKey`（ROWID / 主キー）が存在しない場合
+/// - MySQL / MSSQL など ROWID 非対応方言に `RowKey::RowId` が渡された場合
+/// - 列定義が空のテーブルへ INSERT しようとした場合
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_core::{
+///     CellValue, ColumnMeta, EditableTableData, GridPatch, ResultSet, RowKey, SqlDialect,
+/// };
+/// use ququ_sql::generate_grid_dml;
+///
+/// let cols = vec![ColumnMeta { name: "NAME".into(), data_type: "TEXT".into(), nullable: true }];
+/// let mut rs = ResultSet::with_columns(cols.clone());
+/// rs.push_row(vec![CellValue::Text("Alice".into())]);
+/// let table = EditableTableData {
+///     dialect: SqlDialect::Sqlite,
+///     owner: String::new(),
+///     table_name: "USERS".into(),
+///     where_clause: String::new(),
+///     order_by: String::new(),
+///     columns: cols,
+///     col_editable: vec![true],
+///     row_keys: vec![Some(RowKey::RowId("1".into()))],
+///     result: rs,
+/// };
+/// let mut patch = GridPatch::new(1, 1);
+/// patch.set_cell(&table, 0, 0, CellValue::Text("Bob".into()));
+/// let dmls = generate_grid_dml(&table, &patch).unwrap();
+/// assert_eq!(dmls[0].sql, "UPDATE USERS SET NAME = ?1 WHERE rowid = ?2");
+/// ```
 pub fn generate_grid_dml(
     table: &EditableTableData,
     patch: &GridPatch,
@@ -226,6 +272,8 @@ pub fn generate_grid_dml(
 }
 
 /// 生成された DML 群の確認用プレビュー全文を 1 つの文字列に連結する。
+///
+/// 各文の `preview_sql` を改行区切りで連結して返します。
 pub fn format_dml_preview_script(dmls: &[ParameterizedDml]) -> String {
     let mut out = String::new();
     for dml in dmls {
@@ -277,6 +325,20 @@ mod tests {
             SqlDialect::Oracle => vec![
                 Some(RowKey::RowId("AAAR7fAAEAAAAAbAAA".to_string())),
                 Some(RowKey::RowId("AAAR7fAAEAAAAAbAAB".to_string())),
+            ],
+            SqlDialect::Postgres => vec![
+                Some(RowKey::RowId("(0,1)".to_string())),
+                Some(RowKey::RowId("(0,2)".to_string())),
+            ],
+            SqlDialect::Mysql | SqlDialect::Mssql => vec![
+                Some(RowKey::PrimaryKey(vec![(
+                    "ID".to_string(),
+                    CellValue::Int(1),
+                )])),
+                Some(RowKey::PrimaryKey(vec![(
+                    "ID".to_string(),
+                    CellValue::Int(2),
+                )])),
             ],
         };
 
@@ -358,5 +420,93 @@ mod tests {
             vec![CellValue::Int(3), CellValue::Text("Carol".into())]
         );
         assert!(!dmls[1].expect_one_row);
+    }
+
+    #[test]
+    fn generates_postgres_mysql_and_mssql_dmls() {
+        // PostgreSQL (ctid + $n)
+        let pg_table = make_table(SqlDialect::Postgres);
+        let mut pg_patch = GridPatch::new(2, 3);
+        pg_patch.set_cell(&pg_table, 0, 1, CellValue::Text("Alice_PG".into()));
+        let pg_dmls = generate_grid_dml(&pg_table, &pg_patch).unwrap();
+        assert_eq!(
+            pg_dmls[0].sql,
+            "UPDATE main.USERS SET NAME = $1 WHERE ctid = $2::tid"
+        );
+        assert_eq!(
+            pg_dmls[0].params,
+            vec![
+                CellValue::Text("Alice_PG".into()),
+                CellValue::Text("(0,1)".into())
+            ]
+        );
+
+        // MySQL (位置 `?` + PK + バッククォート)
+        let mut my_table = make_table(SqlDialect::Mysql);
+        my_table.table_name = "user table".to_string();
+        let mut my_patch = GridPatch::new(2, 3);
+        my_patch.set_cell(&my_table, 0, 2, CellValue::Int(25));
+        let my_dmls = generate_grid_dml(&my_table, &my_patch).unwrap();
+        assert_eq!(
+            my_dmls[0].sql,
+            "UPDATE main.`user table` SET AGE = ? WHERE ID = ?"
+        );
+        assert_eq!(
+            my_dmls[0].params,
+            vec![CellValue::Int(25), CellValue::Int(1)]
+        );
+
+        // SQL Server (@Pn + PK + 角括弧)
+        let mut ms_table = make_table(SqlDialect::Mssql);
+        ms_table.owner = "dbo".to_string();
+        ms_table.table_name = "user table".to_string();
+        let mut ms_patch = GridPatch::new(2, 3);
+        ms_patch.toggle_delete_row(&ms_table, 1);
+        let ms_dmls = generate_grid_dml(&ms_table, &ms_patch).unwrap();
+        assert_eq!(
+            ms_dmls[0].sql,
+            "DELETE FROM dbo.[user table] WHERE ID = @P1"
+        );
+        assert_eq!(ms_dmls[0].params, vec![CellValue::Int(2)]);
+    }
+
+    #[test]
+    fn handles_empty_patch_all_null_insert_composite_pk_and_missing_key_errors() {
+        let mut table = make_table(SqlDialect::Postgres);
+        let empty_patch = GridPatch::new(2, 3);
+        assert!(generate_grid_dml(&table, &empty_patch).unwrap().is_empty());
+
+        // 全列 NULL の新規行は全列を対象に NULL バインド INSERT を生成する
+        let mut null_insert_patch = GridPatch::new(2, 3);
+        null_insert_patch.insert_row(&table, None);
+        let ins_dmls = generate_grid_dml(&table, &null_insert_patch).unwrap();
+        assert_eq!(
+            ins_dmls[0].sql,
+            "INSERT INTO main.USERS (ID, NAME, AGE) VALUES ($1, $2, $3)"
+        );
+        assert_eq!(
+            ins_dmls[0].params,
+            vec![CellValue::Null, CellValue::Null, CellValue::Null]
+        );
+        assert!(format_dml_preview_script(&ins_dmls).contains("INSERT INTO main.USERS"));
+
+        // 複合主キー（片方が NULL の場合は `IS NULL` を生成）
+        table.row_keys[0] = Some(RowKey::PrimaryKey(vec![
+            ("TENANT_ID".to_string(), CellValue::Int(9)),
+            ("SUB_KEY".to_string(), CellValue::Null),
+        ]));
+        let mut pk_patch = GridPatch::new(2, 3);
+        pk_patch.set_cell(&table, 0, 1, CellValue::Text("Updated".into()));
+        let pk_dmls = generate_grid_dml(&table, &pk_patch).unwrap();
+        assert_eq!(
+            pk_dmls[0].sql,
+            "UPDATE main.USERS SET NAME = $1 WHERE TENANT_ID = $2 AND SUB_KEY IS NULL"
+        );
+
+        // 行キー欠落時はエラー
+        table.row_keys[1] = None;
+        let mut err_patch = GridPatch::new(2, 3);
+        err_patch.toggle_delete_row(&table, 1);
+        assert!(generate_grid_dml(&table, &err_patch).is_err());
     }
 }

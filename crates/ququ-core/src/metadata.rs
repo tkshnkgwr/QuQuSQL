@@ -35,7 +35,16 @@ impl ObjectType {
         }
     }
 
-    /// データベースから取得した文字列を `ObjectType` へ変換する。
+    /// データベースから取得した文字列を `ObjectType` へ変換する（大文字小文字不問・前後空白トリム）。
+    ///
+    /// # 使用例
+    ///
+    /// ```
+    /// use ququ_core::ObjectType;
+    ///
+    /// assert_eq!(ObjectType::from_db_str("table"), ObjectType::Table);
+    /// assert_eq!(ObjectType::from_db_str("PACKAGE"), ObjectType::Other("PACKAGE".into()));
+    /// ```
     pub fn from_db_str(s: &str) -> Self {
         match s.trim().to_ascii_uppercase().as_str() {
             "TABLE" => Self::Table,
@@ -226,5 +235,26 @@ mod tests {
             ObjectType::Other("MATERIALIZED VIEW".to_string())
         );
         assert_eq!(ObjectType::Table.as_str(), "TABLE");
+    }
+
+    #[test]
+    fn covers_all_standard_object_types_and_detail_tabs() {
+        assert_eq!(ObjectType::from_db_str("index"), ObjectType::Index);
+        assert_eq!(ObjectType::from_db_str("SEQUENCE"), ObjectType::Sequence);
+        assert_eq!(ObjectType::from_db_str("Trigger"), ObjectType::Trigger);
+        assert_eq!(
+            ObjectType::from_db_str(""),
+            ObjectType::Other(String::new())
+        );
+        assert_eq!(ObjectType::standard_types().len(), 6);
+        for ty in ObjectType::standard_types() {
+            assert_eq!(&ObjectType::from_db_str(ty.as_str()), ty);
+        }
+
+        let tabs = ObjectDetailTab::all();
+        assert_eq!(tabs.len(), 7);
+        assert_eq!(ObjectDetailTab::default(), ObjectDetailTab::Column);
+        assert_eq!(ObjectDetailTab::RConstraint.label(), "R_Constraint");
+        assert_eq!(ObjectDetailTab::Ddl.label(), "DDL");
     }
 }

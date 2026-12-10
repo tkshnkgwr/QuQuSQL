@@ -37,11 +37,37 @@ pub enum CompletionContext {
 }
 
 /// カーソル位置の補完コンテキストと、SQL 文全体から抽出した `エイリアス(小文字) -> テーブル名` マップを返す。
+///
+/// # 引数
+/// - `sql`: エディタ内の SQL テキスト全体
+/// - `cursor_byte_offset`: カーソル位置（バイトオフセット。UTF-8 文字境界でない場合は直前の有効境界へ丸める）
+///
+/// # 戻り値
+/// `(推定された補完コンテキスト, 小文字正規化されたエイリアス -> テーブル名マップ)` のタプル。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::{CompletionContext, analyze_completion_context};
+///
+/// let sql = "SELECT e.na FROM EMP e";
+/// let pos = sql.find("e.na").unwrap() + 4;
+/// let (ctx, aliases) = analyze_completion_context(sql, pos);
+/// assert_eq!(
+///     ctx,
+///     CompletionContext::AliasColumns {
+///         qualifier: "e".into(),
+///         prefix: "na".into(),
+///     }
+/// );
+/// assert_eq!(aliases.get("e").map(String::as_str), Some("EMP"));
+/// ```
 pub fn analyze_completion_context(
     sql: &str,
     cursor_byte_offset: usize,
 ) -> (CompletionContext, HashMap<String, String>) {
     let aliases = extract_table_aliases(sql);
+    // マルチバイト文字（日本語コメント等）の途中にカーソルオフセットがあってもパニックさせない
     let safe_end = clamp_char_boundary(sql, cursor_byte_offset);
     let before = &sql[..safe_end];
 
@@ -63,7 +89,10 @@ pub fn analyze_completion_context(
 
     if let Some(tok) = last_sig {
         let upper = before_word[tok.range.clone()].to_ascii_uppercase();
-        if matches!(upper.as_str(), "FROM" | "JOIN" | "UPDATE" | "INTO" | "TABLE") {
+        if matches!(
+            upper.as_str(),
+            "FROM" | "JOIN" | "UPDATE" | "INTO" | "TABLE"
+        ) {
             return (
                 CompletionContext::TableName {
                     prefix: prefix.to_string(),
@@ -83,7 +112,17 @@ pub fn analyze_completion_context(
 
 /// SQL 文全体から `FROM / JOIN / UPDATE / INTO` の `table [AS] alias` 対応を抽出する。
 ///
-/// キーは小文字正規化したエイリアス名（またはテーブル名自体）、値はテーブル物理名。
+/// `schema.table` の場合はスキーマ修飾を除いた `table` を値に登録します。
+/// キーは小文字正規化したエイリアス名（およびテーブル名自身）、値はテーブル物理名です。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::extract_table_aliases;
+///
+/// let aliases = extract_table_aliases("SELECT * FROM SCOTT.\"EMP\" AS e");
+/// assert_eq!(aliases.get("e").map(String::as_str), Some("EMP"));
+/// ```
 pub fn extract_table_aliases(sql: &str) -> HashMap<String, String> {
     let tokens = tokenize(sql);
     let sig: Vec<_> = tokens
@@ -130,7 +169,29 @@ pub fn extract_table_aliases(sql: &str) -> HashMap<String, String> {
 }
 
 /// カーソル位置が組み込み関数の引数リスト内にある場合、対応する [`FunctionHint`] を返す。
-pub fn parameter_hint_at_cursor(sql: &str, cursor_byte_offset: usize) -> Option<&'static FunctionHint> {
+///
+/// ネストされた関数呼び出し（例: `NVL(TO_CHAR(dt), `）では、まだ閉じられていない最も内側の関数を特定します。
+///
+/// # 引数
+/// - `sql`: SQL 文字列
+/// - `cursor_byte_offset`: カーソル位置（バイトオフセット）
+///
+/// # 戻り値
+/// 組み込み関数リストに一致する [`FunctionHint`] への参照（関数外または未知関数なら `None`）。
+///
+/// # 使用例
+///
+/// ```
+/// use ququ_sql::parameter_hint_at_cursor;
+///
+/// let sql = "SELECT NVL(TO_CHAR(dt, 'YYYY'), ";
+/// let hint = parameter_hint_at_cursor(sql, sql.len()).unwrap();
+/// assert_eq!(hint.name, "NVL");
+/// ```
+pub fn parameter_hint_at_cursor(
+    sql: &str,
+    cursor_byte_offset: usize,
+) -> Option<&'static FunctionHint> {
     let safe_end = clamp_char_boundary(sql, cursor_byte_offset);
     let before = &sql[..safe_end];
     let tokens = tokenize(before);
@@ -164,12 +225,55 @@ pub fn parameter_hint_at_cursor(sql: &str, cursor_byte_offset: usize) -> Option<
 /// 補完候補として提示する標準 SQL キーワード一覧を返す。
 pub fn sql_keywords() -> &'static [&'static str] {
     &[
-        "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "IS", "NULL", "LIKE", "BETWEEN",
-        "EXISTS", "ORDER BY", "GROUP BY", "HAVING", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN",
-        "FULL JOIN", "CROSS JOIN", "ON", "AS", "DISTINCT", "UNION", "UNION ALL", "CASE", "WHEN",
-        "THEN", "ELSE", "END", "INSERT INTO", "VALUES", "UPDATE", "SET", "DELETE FROM", "MERGE INTO",
-        "CREATE TABLE", "ALTER TABLE", "DROP TABLE", "COMMIT", "ROLLBACK", "WITH", "ASC", "DESC",
-        "FETCH FIRST", "ROWNUM", "SYSDATE", "SYSTIMESTAMP", "DUAL",
+        "SELECT",
+        "FROM",
+        "WHERE",
+        "AND",
+        "OR",
+        "NOT",
+        "IN",
+        "IS",
+        "NULL",
+        "LIKE",
+        "BETWEEN",
+        "EXISTS",
+        "ORDER BY",
+        "GROUP BY",
+        "HAVING",
+        "INNER JOIN",
+        "LEFT JOIN",
+        "RIGHT JOIN",
+        "FULL JOIN",
+        "CROSS JOIN",
+        "ON",
+        "AS",
+        "DISTINCT",
+        "UNION",
+        "UNION ALL",
+        "CASE",
+        "WHEN",
+        "THEN",
+        "ELSE",
+        "END",
+        "INSERT INTO",
+        "VALUES",
+        "UPDATE",
+        "SET",
+        "DELETE FROM",
+        "MERGE INTO",
+        "CREATE TABLE",
+        "ALTER TABLE",
+        "DROP TABLE",
+        "COMMIT",
+        "ROLLBACK",
+        "WITH",
+        "ASC",
+        "DESC",
+        "FETCH FIRST",
+        "ROWNUM",
+        "SYSDATE",
+        "SYSTIMESTAMP",
+        "DUAL",
     ]
 }
 
@@ -306,6 +410,7 @@ const BUILTIN_FUNCTIONS: &[FunctionHint] = &[
     },
 ];
 
+/// バイトインデックスが UTF-8 文字境界に一致するよう後方（小さい側）へ補正する。
 fn clamp_char_boundary(s: &str, idx: usize) -> usize {
     let mut i = idx.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
@@ -314,10 +419,12 @@ fn clamp_char_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
+/// テーブル名・エイリアス候補になり得るトークン種別かを判定する。
 fn is_ident_like(kind: &TokenKind) -> bool {
     matches!(kind, TokenKind::Identifier | TokenKind::Keyword)
 }
 
+/// ダブルクォート識別子（`""` エスケープ含む）の外側の引用符を剥がす。
 fn unquote_ident(s: &str) -> String {
     let t = s.trim();
     if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
@@ -327,6 +434,7 @@ fn unquote_ident(s: &str) -> String {
     }
 }
 
+/// 文字列末尾の入力中識別子（`prefix`）とその手前のテキストへ分割する。
 fn split_trailing_word(before: &str) -> (&str, &str) {
     let start = before
         .char_indices()
@@ -378,5 +486,53 @@ mod tests {
         let sql3 = "SELECT TO_CHAR(hiredate, ";
         let hint = parameter_hint_at_cursor(sql3, sql3.len()).unwrap();
         assert_eq!(hint.name, "TO_CHAR");
+    }
+
+    #[test]
+    fn handles_empty_multibyte_boundary_nested_hints_and_quoted_aliases() {
+        // 空入力・先頭位置・一般位置
+        let (empty_ctx, empty_aliases) = analyze_completion_context("", 0);
+        assert_eq!(
+            empty_ctx,
+            CompletionContext::General {
+                prefix: String::new()
+            }
+        );
+        assert!(empty_aliases.is_empty());
+
+        // 日本語コメント内の非文字境界バイトオフセットでも安全に丸められる
+        let jp = "SELECT 'あいう' FROM 社員マスタ AS s WHERE s.";
+        let mid_utf8 = jp.find('あ').unwrap() + 1;
+        let (ctx_mid, _) = analyze_completion_context(jp, mid_utf8);
+        assert!(matches!(ctx_mid, CompletionContext::General { .. }));
+
+        let (ctx_dot, aliases_jp) = analyze_completion_context(jp, jp.len());
+        assert_eq!(
+            ctx_dot,
+            CompletionContext::AliasColumns {
+                qualifier: "s".to_string(),
+                prefix: String::new(),
+            }
+        );
+        assert_eq!(aliases_jp.get("s").map(String::as_str), Some("社員マスタ"));
+
+        // UPDATE / INTO / クォート識別子エイリアス
+        let dml = "UPDATE \"SCHEMA\".\"MY_TABLE\" m SET m.x = 1";
+        let aliases_dml = extract_table_aliases(dml);
+        assert_eq!(aliases_dml.get("m").map(String::as_str), Some("MY_TABLE"));
+
+        // ネスト関数ヒント: 内側が閉じていれば外側の関数を返す
+        let nested = "SELECT NVL(TO_CHAR(dt, 'YYYY'), ";
+        assert_eq!(
+            parameter_hint_at_cursor(nested, nested.len()).unwrap().name,
+            "NVL"
+        );
+        // 完全に閉じた後や未知関数では None
+        let closed = "SELECT NVL(a, b) FROM dual";
+        assert!(parameter_hint_at_cursor(closed, closed.len()).is_none());
+        let unknown = "SELECT MY_CUSTOM_FUNC(a";
+        assert!(parameter_hint_at_cursor(unknown, unknown.len()).is_none());
+        assert!(!sql_keywords().is_empty());
+        assert!(!sql_builtin_functions().is_empty());
     }
 }
