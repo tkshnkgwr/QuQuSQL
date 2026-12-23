@@ -12,11 +12,10 @@ use ququ_core::{
     CellValue, ColumnDetail, ColumnMeta, ConnectCredentials, ConnectionProfile, ConstraintDetail,
     DbGrepHit, EditableTableData, IndexDetail, ObjectType, OracleConnectMode, ParameterizedDml,
     PrivilegeDetail, ResultSet, RowKey, SchemaObject, SqlDialect, TriggerDetail,
-    find_tnsnames_path, parse_tnsnames, quote_identifier,
+    find_tnsnames_path, parse_tnsnames, quote_identifier, read_tnsnames_file,
 };
 use ququ_db::DbSession;
 use std::fmt::Write as _;
-use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -58,7 +57,7 @@ pub fn build_oracle_config(
             let tns_path = find_tnsnames_path(tns_admin_override).ok_or_else(|| {
                 anyhow!("tnsnames.ora が見つかりません。設定画面または環境変数 TNS_ADMIN を確認してください。")
             })?;
-            let content = fs::read_to_string(&tns_path).with_context(|| {
+            let content = read_tnsnames_file(&tns_path).with_context(|| {
                 format!(
                     "tnsnames.ora の読み込みに失敗しました: {}",
                     tns_path.display()

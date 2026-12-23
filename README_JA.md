@@ -24,7 +24,7 @@
 * **開発体制**:
   Rust による設計・実装は、AI（Gemini）と協働しながら進めています。
 * **現在のステータス**:
-  現在はベータ版（`v0.1.1-beta`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）、Phase 4（DB 内 Grep・単票ビュー・長文/LOB 編集ダイアログ・更新可能ビュー/仮想列判定・外部テーマ＆キーマップカスタマイズ）、および **Phase 5-0（マルチ DBMS 共通基盤：方言抽象化・接続設定拡張・エラー行抽出の整備）** が実装済みです。Phase 5-1 以降（PostgreSQL / MySQL / SQL Server 各ドライバ実装）は将来実装予定です。
+  現在はベータ版（`v0.1.2-beta`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）、Phase 4（DB 内 Grep・単票ビュー・長文/LOB 編集ダイアログ・更新可能ビュー/仮想列判定・外部テーマ＆キーマップカスタマイズ）、および **Phase 5-0（マルチ DBMS 共通基盤：方言抽象化・接続設定拡張・エラー行抽出の整備）** が実装済みです。Phase 5-1 以降（PostgreSQL / MySQL / SQL Server 各ドライバ実装）は将来実装予定です。
 * **Pure Rust & 安全第一**:
   Oracle Instant Client を必要としない Pure Rust 接続（`oracle-rs`）と SQLite（`rusqlite 0.43` bundled）を採用し、パスワード非保存・手動トランザクション徹底・本番環境ガードを標準で備えています。
 
@@ -130,8 +130,8 @@ cargo install --path crates/ququ-app
 # GitHub (最新 main) から直接インストール
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app
 
-# バージョンタグを指定してインストール（例: v0.1.1-beta）
-cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.1-beta ququ-app
+# バージョンタグを指定してインストール（例: v0.1.2-beta）
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.2-beta ququ-app
 
 # 既存インストールを最新版へ上書き更新
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app --force
@@ -177,7 +177,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## 📚 ドキュメント
 
-詳細な仕様・画面設計・アーキテクチャ・テスト計画は [Docs/README.md](./Docs/README.md)（日本語ハブ: [Docs/ja/README.md](./Docs/ja/README.md)）にまとめています。
+詳細な仕様・画面設計・アーキテクチャ・テスト計画は [Docs/ja/README.md](./Docs/ja/README.md)（英語: [Docs/en/README.md](./Docs/en/README.md)）にまとめています。
 
 | ドキュメント                                             | 内容                                                                           |
 | :------------------------------------------------------- | :----------------------------------------------------------------------------- |

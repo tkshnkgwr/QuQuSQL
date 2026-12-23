@@ -214,6 +214,8 @@ impl QuQuApp {
                         self.state.active_profile = Some(prof);
                     }
                     self.state.db_info = Some(db_info.clone());
+                    self.state.db_info_snapshot = None;
+                    self.state.db_info_loading = false;
                     self.state.uncommitted_count = 0;
                     self.state.login_dialog.open = false;
                     self.state.login_dialog.error_msg = None;
@@ -230,6 +232,8 @@ impl QuQuApp {
                 DbEvent::Disconnected => {
                     self.state.active_profile = None;
                     self.state.db_info = None;
+                    self.state.db_info_snapshot = None;
+                    self.state.db_info_loading = false;
                     self.state.uncommitted_count = 0;
                     self.state.owners.clear();
                     self.state.objects.clear();
@@ -593,6 +597,10 @@ impl QuQuApp {
                         "DB 内 Grep「{keyword}」: {count} 件ヒットしました。"
                     ));
                 }
+                DbEvent::DbInfoLoaded(snapshot) => {
+                    self.state.db_info_snapshot = Some(snapshot);
+                    self.state.db_info_loading = false;
+                }
                 DbEvent::Error { context, message } => {
                     if context == "接続エラー" {
                         self.pending_profile = None;
@@ -766,6 +774,14 @@ impl QuQuApp {
                 AppAction::LoadCompletionColumns { owner, table_name } => {
                     self.worker
                         .send(DbCommand::LoadCompletionColumns { owner, table_name });
+                }
+                AppAction::LoadDbInfo => {
+                    if let Some(prof) = &self.state.active_profile {
+                        self.state.db_info_loading = true;
+                        self.worker.send(DbCommand::LoadDbInfo {
+                            db_type: prof.db_type,
+                        });
+                    }
                 }
                 AppAction::RefreshSqlLib => {
                     if let Some(storage) = &self.state.storage {

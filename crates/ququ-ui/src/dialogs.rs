@@ -1,13 +1,12 @@
-//! 接続・ログインダイアログ、安全確認モーダル、およびバージョン情報ダイアログの描画モジュール。
+//! 接続・ログイン、設定、データベース情報、バインド変数入力、安全確認、およびバージョン情報の各モーダルダイアログ描画モジュール。
 
 use crate::state::{AppAction, ConfirmAction, ConfirmModal, UiState};
 use crate::theme::{AppTheme, env_color, parse_hex_color};
 use egui::{Align, Color32, RichText, Stroke, Ui};
 use ququ_core::{
     ConnectCredentials, ConnectionProfile, DbType, EnvironmentTier, OracleConnectMode, SslMode,
-    find_tnsnames_path, parse_tnsnames,
+    find_tnsnames_path, parse_tnsnames, read_tnsnames_file,
 };
-use std::fs;
 
 /// 接続・ログインおよび接続プロファイル管理ダイアログを描画する。
 pub fn render_login_dialog(
@@ -744,7 +743,7 @@ fn reload_tns_candidates(state: &mut UiState) {
     let Some(path) = find_tnsnames_path(override_path) else {
         return;
     };
-    if let Ok(content) = fs::read_to_string(&path) {
+    if let Ok(content) = read_tnsnames_file(&path) {
         state.login_dialog.tns_entries = parse_tnsnames(&content);
         state.login_dialog.tns_source_path = Some(path.display().to_string());
     }
@@ -774,6 +773,7 @@ pub fn open_disconnect_confirm(state: &mut UiState) {
 pub fn open_settings_dialog(state: &mut UiState) {
     if !state.settings_dialog.open {
         state.settings_dialog.backup = Some(state.config.clone());
+        state.settings_dialog.editor_opts_backup = Some(state.editor_opts.clone());
         state.settings_dialog.open = true;
     }
 }
@@ -792,247 +792,456 @@ pub fn render_settings_dialog(
     let mut save_clicked = false;
     let mut cancel_clicked = false;
 
-    egui::Window::new("設定 (config.toml)")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_size([520.0, 420.0])
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+    let screen_rect = ctx.content_rect();
+    let backdrop_alpha = if state.config.dark_mode { 140 } else { 90 };
+    egui::Area::new(egui::Id::unique("settings_modal_backdrop_area"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen_rect.min)
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("settings_dialog_scroll")
-                .max_height(340.0)
-                .show(ui, |ui| {
-                    ui.heading("表示・エディタ");
-                    egui::Grid::new("settings_display_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("テーマ:");
-                            ui.checkbox(&mut state.config.dark_mode, "ダークテーマを有効にする");
-                            ui.end_row();
+            ui.painter()
+                .rect_filled(screen_rect, 0.0, Color32::from_black_alpha(backdrop_alpha));
+            ui.allocate_response(screen_rect.size(), egui::Sense::click_and_drag());
+        });
 
-                            ui.label("外部カスタムテーマ:");
-                            ui.horizontal(|ui| {
-                                let selected_label = if state.config.theme_name.is_empty() {
-                                    "(既定テーマ)".to_string()
-                                } else {
-                                    state.config.theme_name.clone()
-                                };
-                                let prev_theme = state.config.theme_name.clone();
-                                egui::ComboBox::from_id_salt("settings_custom_theme_combo")
-                                    .selected_text(selected_label)
-                                    .width(150.0)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut state.config.theme_name,
-                                            String::new(),
-                                            "(既定テーマ)",
-                                        );
-                                        for name in &state.available_themes {
-                                            ui.selectable_value(
-                                                &mut state.config.theme_name,
-                                                name.clone(),
-                                                name,
-                                            );
-                                        }
+    let cat_id = egui::Id::unique("settings_selected_category");
+    let mut selected_cat: usize = ctx.data_mut(|d| d.get_temp::<usize>(cat_id).unwrap_or(0));
+    let categories = [
+        "1. 表示・エディタ",
+        "2. クエリ・接続",
+        "3. 安全ガード",
+        "4. キーマップ",
+    ];
+
+    const LEFT_PANE_W: f32 = 160.0;
+    let dialog_width = (screen_rect.width() - 48.0).clamp(460.0, 720.0);
+    let dialog_height = (screen_rect.height() - 48.0).clamp(340.0, 480.0);
+    let default_pos = egui::pos2(
+        (screen_rect.center().x - dialog_width * 0.5).max(16.0),
+        (screen_rect.center().y - dialog_height * 0.5).max(16.0),
+    );
+
+    egui::Window::new("設定 (config.toml)")
+        .id(egui::Id::unique("ququ_settings_modal_v2"))
+        .order(egui::Order::Foreground)
+        .default_pos(default_pos)
+        .open(&mut open)
+        .fixed_size([dialog_width, dialog_height])
+        .min_width(dialog_width)
+        .max_width(dialog_width)
+        .min_height(dialog_height)
+        .max_height(dialog_height)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.vertical(|ui| {
+                // 上部・中央：左右 2 ペイン領域（Vivivi スタイル）
+                let available_height = (ui.available_height() - 40.0).max(200.0);
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(ui.available_width(), available_height),
+                    egui::Layout::left_to_right(Align::TOP),
+                    |ui| {
+                        // 左ペイン：カテゴリ一覧（幅固定・行幅いっぱい）
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(LEFT_PANE_W, available_height),
+                            egui::Layout::top_down_justified(Align::LEFT),
+                            |ui| {
+                                ui.set_width(LEFT_PANE_W);
+                                for (idx, name) in categories.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(selected_cat == idx, *name)
+                                        .clicked()
+                                    {
+                                        selected_cat = idx;
+                                    }
+                                }
+                            },
+                        );
+
+                        ui.separator();
+
+                        // 右ペイン：選択カテゴリの詳細設定（明示的に top_down＋折り返し）
+                        let right_pane_width =
+                            (dialog_width - LEFT_PANE_W - 44.0).max(240.0);
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(right_pane_width, available_height),
+                            egui::Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_width(right_pane_width);
+                                ui.set_max_width(right_pane_width);
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("settings_dialog_scroll")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        let inner_w = (right_pane_width - 14.0).max(220.0);
+                                        ui.set_width(inner_w);
+                                        ui.set_max_width(inner_w);
+                                        ui.vertical(|ui| match selected_cat {
+                                            0 => {
+                                                ui.heading("表示・エディタ");
+                                                ui.add_space(4.0);
+                                                egui::Grid::new("settings_display_grid")
+                                                    .num_columns(2)
+                                                    .min_col_width(145.0)
+                                                    .spacing([12.0, 6.0])
+                                                    .show(ui, |ui| {
+                                                        ui.style_mut().wrap_mode =
+                                                            Some(egui::TextWrapMode::Extend);
+                                                        ui.label("テーマ:");
+                                                        ui.checkbox(
+                                                            &mut state.config.dark_mode,
+                                                            "ダークテーマを有効にする",
+                                                        );
+                                                        ui.end_row();
+
+                                                        ui.label("ルーラー:");
+                                                        ui.checkbox(
+                                                            &mut state.editor_opts.show_ruler,
+                                                            "上部カラムルーラーを表示",
+                                                        );
+                                                        ui.end_row();
+
+                                                        ui.label("非表示文字:");
+                                                        ui.checkbox(
+                                                            &mut state.editor_opts.show_invisibles,
+                                                            "空白・タブ・全角スペースを可視化",
+                                                        );
+                                                        ui.end_row();
+
+                                                        ui.label("外部カスタムテーマ:");
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            let selected_label = if state
+                                                                .config
+                                                                .theme_name
+                                                                .is_empty()
+                                                            {
+                                                                "(既定テーマ)".to_string()
+                                                            } else {
+                                                                state.config.theme_name.clone()
+                                                            };
+                                                            let prev_theme =
+                                                                state.config.theme_name.clone();
+                                                            egui::ComboBox::from_id_salt(
+                                                                "settings_custom_theme_combo",
+                                                            )
+                                                            .selected_text(selected_label)
+                                                            .width(140.0)
+                                                            .show_ui(ui, |ui| {
+                                                                ui.selectable_value(
+                                                                    &mut state.config.theme_name,
+                                                                    String::new(),
+                                                                    "(既定テーマ)",
+                                                                );
+                                                                for name in &state.available_themes
+                                                                {
+                                                                    ui.selectable_value(
+                                                                        &mut state
+                                                                            .config
+                                                                            .theme_name,
+                                                                        name.clone(),
+                                                                        name,
+                                                                    );
+                                                                }
+                                                            });
+                                                            if state.config.theme_name != prev_theme
+                                                            {
+                                                                actions
+                                                                    .push(AppAction::ReloadThemes);
+                                                            }
+                                                            if ui.small_button("再読込").clicked() {
+                                                                actions
+                                                                    .push(AppAction::ReloadThemes);
+                                                            }
+                                                            if ui
+                                                                .small_button("サンプル生成")
+                                                                .on_hover_text(
+                                                                    "themes/nord_sample.toml を生成します",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                actions.push(
+                                                                    AppAction::GenerateSampleTheme,
+                                                                );
+                                                            }
+                                                        });
+                                                        ui.end_row();
+
+                                                        ui.label("フォントサイズ:");
+                                                        ui.add(
+                                                            egui::DragValue::new(
+                                                                &mut state.config.font_size,
+                                                            )
+                                                            .range(9.0..=28.0)
+                                                            .speed(0.5)
+                                                            .suffix(" pt"),
+                                                        );
+                                                        ui.end_row();
+
+                                                        ui.label("新規タブ文字コード:");
+                                                        egui::ComboBox::from_id_salt(
+                                                            "settings_encoding_combo",
+                                                        )
+                                                        .selected_text(
+                                                            ququ_core::TextEncoding::from_id(
+                                                                &state.config.default_encoding,
+                                                            )
+                                                            .label(),
+                                                        )
+                                                        .show_ui(ui, |ui| {
+                                                            for &enc in
+                                                                ququ_core::TextEncoding::all()
+                                                            {
+                                                                ui.selectable_value(
+                                                                    &mut state
+                                                                        .config
+                                                                        .default_encoding,
+                                                                    enc.as_id().to_string(),
+                                                                    enc.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                        ui.end_row();
+
+                                                        ui.label("新規タブ改行コード:");
+                                                        egui::ComboBox::from_id_salt(
+                                                            "settings_eol_combo",
+                                                        )
+                                                        .selected_text(
+                                                            match state
+                                                                .config
+                                                                .default_line_ending
+                                                                .as_str()
+                                                            {
+                                                                "lf" => "LF (\\n)",
+                                                                "cr" => "CR (\\r)",
+                                                                _ => "CRLF (\\r\\n)",
+                                                            },
+                                                        )
+                                                        .show_ui(ui, |ui| {
+                                                            ui.selectable_value(
+                                                                &mut state
+                                                                    .config
+                                                                    .default_line_ending,
+                                                                "crlf".to_string(),
+                                                                "CRLF (\\r\\n)",
+                                                            );
+                                                            ui.selectable_value(
+                                                                &mut state
+                                                                    .config
+                                                                    .default_line_ending,
+                                                                "lf".to_string(),
+                                                                "LF (\\n)",
+                                                            );
+                                                            ui.selectable_value(
+                                                                &mut state
+                                                                    .config
+                                                                    .default_line_ending,
+                                                                "cr".to_string(),
+                                                                "CR (\\r)",
+                                                            );
+                                                        });
+                                                        ui.end_row();
+                                                    });
+                                            }
+                                            1 => {
+                                                ui.heading("クエリ・接続");
+                                                ui.add_space(4.0);
+                                                egui::Grid::new("settings_query_grid")
+                                                    .num_columns(2)
+                                                    .min_col_width(145.0)
+                                                    .spacing([12.0, 6.0])
+                                                    .show(ui, |ui| {
+                                                        ui.style_mut().wrap_mode =
+                                                            Some(egui::TextWrapMode::Extend);
+                                                        ui.label("初期フェッチ上限:");
+                                                        ui.horizontal(|ui| {
+                                                            ui.add(
+                                                                egui::DragValue::new(
+                                                                    &mut state
+                                                                        .config
+                                                                        .default_fetch_limit,
+                                                                )
+                                                                .range(0..=1_000_000)
+                                                                .speed(100),
+                                                            );
+                                                            ui.label(
+                                                                RichText::new("(0 で全件)")
+                                                                    .small()
+                                                                    .color(Color32::GRAY),
+                                                            );
+                                                        });
+                                                        ui.end_row();
+
+                                                        ui.label("日時フォーマット:");
+                                                        ui.vertical(|ui| {
+                                                            ui.add(
+                                                                egui::TextEdit::singleline(
+                                                                    &mut state.config.date_format,
+                                                                )
+                                                                .desired_width(210.0)
+                                                                .hint_text("YYYY-MM-DD HH:MM:SS"),
+                                                            );
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                for preset in [
+                                                                    "YYYY-MM-DD HH:MM:SS",
+                                                                    "YYYY/MM/DD HH:MM:SS",
+                                                                    "YYYY-MM-DD",
+                                                                ] {
+                                                                    if ui
+                                                                        .small_button(preset)
+                                                                        .clicked()
+                                                                    {
+                                                                        state.config.date_format =
+                                                                            preset.to_string();
+                                                                    }
+                                                                }
+                                                            });
+                                                        });
+                                                        ui.end_row();
+
+                                                        ui.label("tnsnames.ora:");
+                                                        ui.vertical(|ui| {
+                                                            ui.add(
+                                                                egui::TextEdit::singleline(
+                                                                    &mut state
+                                                                        .config
+                                                                        .tns_admin_path,
+                                                                )
+                                                                .desired_width(260.0)
+                                                                .hint_text(
+                                                                    "空欄時は TNS_ADMIN を参照",
+                                                                ),
+                                                            );
+                                                            ui.horizontal(|ui| {
+                                                                if ui
+                                                                    .small_button("ファイル...")
+                                                                    .clicked()
+                                                                    && let Some(path) =
+                                                                        rfd::FileDialog::new()
+                                                                            .add_filter(
+                                                                                "TNS 設定",
+                                                                                &["ora"],
+                                                                            )
+                                                                            .pick_file()
+                                                                {
+                                                                    state.config.tns_admin_path =
+                                                                        path.display().to_string();
+                                                                    state.login_dialog.tns_loaded =
+                                                                        false;
+                                                                }
+                                                                if ui
+                                                                    .small_button("フォルダ...")
+                                                                    .clicked()
+                                                                    && let Some(dir) =
+                                                                        rfd::FileDialog::new()
+                                                                            .pick_folder()
+                                                                {
+                                                                    state.config.tns_admin_path =
+                                                                        dir.display().to_string();
+                                                                    state.login_dialog.tns_loaded =
+                                                                        false;
+                                                                }
+                                                            });
+                                                        });
+                                                        ui.end_row();
+                                                    });
+                                            }
+                                            2 => {
+                                                ui.heading("安全ガード");
+                                                ui.add_space(6.0);
+                                                ui.checkbox(
+                                                    &mut state.config.confirm_where_less_dml,
+                                                    "WHERE 句なしの UPDATE / DELETE 実行前に確認ダイアログを表示",
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.checkbox(
+                                                    &mut state
+                                                        .config
+                                                        .collapse_production_connections,
+                                                    "ログイン画面で本番環境セクションを初期折りたたみ状態にする",
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.checkbox(
+                                                    &mut state.config.auto_save_log,
+                                                    "SQL 実行ログを日別ファイルへ自動追記保存する (%LOCALAPPDATA%\\QuQuSQL\\logs)",
+                                                );
+                                            }
+                                            _ => {
+                                                ui.heading("キーマップ ([keymap])");
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(
+                                                        "例: F5, F8, F9, Ctrl+Enter, Ctrl+Shift+F, Ctrl+/, Ctrl+,",
+                                                    )
+                                                    .small()
+                                                    .color(Color32::GRAY),
+                                                );
+                                                ui.add_space(4.0);
+                                                egui::Grid::new("settings_keymap_grid")
+                                                    .num_columns(2)
+                                                    .min_col_width(145.0)
+                                                    .spacing([12.0, 4.0])
+                                                    .show(ui, |ui| {
+                                                        ui.style_mut().wrap_mode =
+                                                            Some(egui::TextWrapMode::Extend);
+                                                        let km = &mut state.config.keymap;
+                                                        for (label, slot) in [
+                                                            ("SQL 実行:", &mut km.execute_sql),
+                                                            (
+                                                                "スクリプト全実行:",
+                                                                &mut km.execute_script,
+                                                            ),
+                                                            ("実行計画:", &mut km.explain_plan),
+                                                            ("SQL 整形:", &mut km.format_sql),
+                                                            (
+                                                                "行コメント切替:",
+                                                                &mut km.toggle_comment,
+                                                            ),
+                                                            ("検索:", &mut km.find),
+                                                            ("置換:", &mut km.replace),
+                                                            (
+                                                                "ブラウザ表示切替:",
+                                                                &mut km.toggle_browser,
+                                                            ),
+                                                            ("設定を開く:", &mut km.open_settings),
+                                                        ] {
+                                                            ui.label(label);
+                                                            ui.add(
+                                                                egui::TextEdit::singleline(slot)
+                                                                    .desired_width(170.0),
+                                                            );
+                                                            ui.end_row();
+                                                        }
+                                                    });
+                                            }
+                                        });
                                     });
-                                if state.config.theme_name != prev_theme {
-                                    actions.push(AppAction::ReloadThemes);
-                                }
-                                if ui.small_button("再読込").clicked() {
-                                    actions.push(AppAction::ReloadThemes);
-                                }
-                                if ui
-                                    .small_button("サンプル生成")
-                                    .on_hover_text("themes/nord_sample.toml を生成します")
-                                    .clicked()
-                                {
-                                    actions.push(AppAction::GenerateSampleTheme);
-                                }
-                            });
-                            ui.end_row();
+                            },
+                        );
+                    },
+                );
 
-                            ui.label("エディタフォントサイズ:");
-                            ui.add(
-                                egui::DragValue::new(&mut state.config.font_size)
-                                    .range(9.0..=28.0)
-                                    .speed(0.5)
-                                    .suffix(" pt"),
-                            );
-                            ui.end_row();
+                ctx.data_mut(|d| d.insert_temp(cat_id, selected_cat));
 
-                            ui.label("新規タブの文字コード:");
-                            egui::ComboBox::from_id_salt("settings_encoding_combo")
-                                .selected_text(
-                                    ququ_core::TextEncoding::from_id(&state.config.default_encoding)
-                                        .label(),
-                                )
-                                .show_ui(ui, |ui| {
-                                    for &enc in ququ_core::TextEncoding::all() {
-                                        ui.selectable_value(
-                                            &mut state.config.default_encoding,
-                                            enc.as_id().to_string(),
-                                            enc.label(),
-                                        );
-                                    }
-                                });
-                            ui.end_row();
+                ui.separator();
 
-                            ui.label("新規タブの改行コード:");
-                            egui::ComboBox::from_id_salt("settings_eol_combo")
-                                .selected_text(match state.config.default_line_ending.as_str() {
-                                    "lf" => "LF (\\n)",
-                                    "cr" => "CR (\\r)",
-                                    _ => "CRLF (\\r\\n)",
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut state.config.default_line_ending,
-                                        "crlf".to_string(),
-                                        "CRLF (\\r\\n)",
-                                    );
-                                    ui.selectable_value(
-                                        &mut state.config.default_line_ending,
-                                        "lf".to_string(),
-                                        "LF (\\n)",
-                                    );
-                                    ui.selectable_value(
-                                        &mut state.config.default_line_ending,
-                                        "cr".to_string(),
-                                        "CR (\\r)",
-                                    );
-                                });
-                            ui.end_row();
-                        });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.heading("クエリ・グリッド・Oracle 接続");
-                    egui::Grid::new("settings_query_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("初期フェッチ上限行数:");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::DragValue::new(&mut state.config.default_fetch_limit)
-                                        .range(0..=1_000_000)
-                                        .speed(100),
-                                );
-                                ui.label(
-                                    RichText::new("(0 で全件取得)").small().color(Color32::GRAY),
-                                );
-                            });
-                            ui.end_row();
-
-                            ui.label("日時表示フォーマット:");
-                            ui.vertical(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.config.date_format)
-                                        .desired_width(240.0)
-                                        .hint_text("YYYY-MM-DD HH:MM:SS"),
-                                );
-                                ui.horizontal(|ui| {
-                                    for preset in [
-                                        "YYYY-MM-DD HH:MM:SS",
-                                        "YYYY/MM/DD HH:MM:SS",
-                                        "YYYY-MM-DD",
-                                    ] {
-                                        if ui.small_button(preset).clicked() {
-                                            state.config.date_format = preset.to_string();
-                                        }
-                                    }
-                                });
-                            });
-                            ui.end_row();
-
-                            ui.label("tnsnames.ora パス:");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut state.config.tns_admin_path)
-                                        .desired_width(220.0)
-                                        .hint_text("空欄時は環境変数 TNS_ADMIN を参照"),
-                                );
-                                if ui.button("ファイル...").clicked()
-                                    && let Some(path) = rfd::FileDialog::new()
-                                        .add_filter("TNS 設定", &["ora"])
-                                        .pick_file()
-                                {
-                                    state.config.tns_admin_path = path.display().to_string();
-                                    state.login_dialog.tns_loaded = false;
-                                }
-                                if ui.button("フォルダ...").clicked()
-                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    state.config.tns_admin_path = dir.display().to_string();
-                                    state.login_dialog.tns_loaded = false;
-                                }
-                            });
-                            ui.end_row();
-                        });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.heading("安全ガード");
-                    ui.checkbox(
-                        &mut state.config.confirm_where_less_dml,
-                        "WHERE 句なしの UPDATE / DELETE 実行前に確認ダイアログを表示する",
-                    );
-                    ui.checkbox(
-                        &mut state.config.collapse_production_connections,
-                        "ログイン画面で本番環境セクションを初期折りたたみ状態にする",
-                    );
-                    ui.checkbox(
-                        &mut state.config.auto_save_log,
-                        "SQL 実行ログを日別ファイルへ自動追記保存する (%LOCALAPPDATA%\\QuQuSQL\\logs)",
-                    );
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.heading("キーマップ ([keymap])");
-                    ui.label(
-                        RichText::new("例: F5, F8, F9, Ctrl+Enter, Ctrl+Shift+F, Ctrl+/, Ctrl+,")
-                            .small()
-                            .color(Color32::GRAY),
-                    );
-                    egui::Grid::new("settings_keymap_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 4.0])
-                        .show(ui, |ui| {
-                            let km = &mut state.config.keymap;
-                            for (label, slot) in [
-                                ("SQL 実行:", &mut km.execute_sql),
-                                ("スクリプト全実行:", &mut km.execute_script),
-                                ("実行計画:", &mut km.explain_plan),
-                                ("SQL 整形:", &mut km.format_sql),
-                                ("行コメント切替:", &mut km.toggle_comment),
-                                ("検索:", &mut km.find),
-                                ("置換:", &mut km.replace),
-                                ("ブラウザ表示切替:", &mut km.toggle_browser),
-                                ("設定を開く:", &mut km.open_settings),
-                            ] {
-                                ui.label(label);
-                                ui.add(egui::TextEdit::singleline(slot).desired_width(170.0));
-                                ui.end_row();
-                            }
-                        });
-                });
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("既定値に戻す").clicked() {
-                    state.config = ququ_core::AppConfig::default();
-                }
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("保存 (OK)").clicked() {
-                        save_clicked = true;
+                // 最下部：アクションボタンバー（常に表示）
+                ui.horizontal(|ui| {
+                    if ui.button("既定値に戻す").clicked() {
+                        state.config = ququ_core::AppConfig::default();
+                        state.editor_opts.show_ruler = true;
+                        state.editor_opts.show_invisibles = false;
                     }
-                    if ui.button("キャンセル").clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        cancel_clicked = true;
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("保存 (OK)").clicked() {
+                            save_clicked = true;
+                        }
+                        if ui.button("キャンセル").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            cancel_clicked = true;
+                        }
+                    });
                 });
             });
         });
@@ -1042,6 +1251,7 @@ pub fn render_settings_dialog(
         state.login_dialog.production_expanded = !state.config.collapse_production_connections;
         state.login_dialog.tns_loaded = false;
         state.settings_dialog.backup = None;
+        state.settings_dialog.editor_opts_backup = None;
         state.settings_dialog.open = false;
         actions.push(AppAction::SaveConfig);
         state.status_notice = Some("設定を保存しました。".to_string());
@@ -1049,6 +1259,9 @@ pub fn render_settings_dialog(
         // キャンセル・Esc・×ボタンで閉じた場合は編集前スナップショットへロールバックする
         if let Some(prev) = state.settings_dialog.backup.take() {
             state.config = prev;
+        }
+        if let Some(prev_opts) = state.settings_dialog.editor_opts_backup.take() {
+            state.editor_opts = prev_opts;
         }
         state.settings_dialog.open = false;
     }
@@ -1094,6 +1307,257 @@ pub fn open_exit_confirm(state: &mut UiState) {
             uncommitted_count: state.uncommitted_count,
         },
     });
+}
+
+/// データベース情報ダイアログ（Vivivi スタイル：左カテゴリ一覧｜右詳細ペイン）を描画する。
+pub fn render_db_info_dialog(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    actions: &mut Vec<AppAction>,
+) {
+    if !state.show_db_info_dialog {
+        return;
+    }
+
+    // 未取得かつ読込中でなければ自動でバックグラウンド取得を開始する
+    if state.active_profile.is_some() && state.db_info_snapshot.is_none() && !state.db_info_loading
+    {
+        actions.push(AppAction::LoadDbInfo);
+    }
+
+    let mut open = state.show_db_info_dialog;
+    let mut close_clicked = false;
+    let mut reload_clicked = false;
+
+    let screen_rect = ctx.content_rect();
+    let backdrop_alpha = if state.config.dark_mode { 140 } else { 90 };
+    egui::Area::new(egui::Id::unique("db_info_modal_backdrop_area"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen_rect.min)
+        .show(ctx, |ui| {
+            ui.painter()
+                .rect_filled(screen_rect, 0.0, Color32::from_black_alpha(backdrop_alpha));
+            ui.allocate_response(screen_rect.size(), egui::Sense::click_and_drag());
+        });
+
+    let cat_id = egui::Id::unique("db_info_selected_category");
+    let mut selected_cat: usize = ctx.data_mut(|d| d.get_temp::<usize>(cat_id).unwrap_or(0));
+    let categories = [
+        "1. 概要・バージョン",
+        "2. 文字コード・ロケール",
+        "3. メモリ情報",
+        "4. 表領域",
+        "5. セッション・パラメータ",
+    ];
+
+    const LEFT_PANE_W: f32 = 195.0;
+    let dialog_width = (screen_rect.width() - 48.0).clamp(520.0, 780.0);
+    let dialog_height = (screen_rect.height() - 48.0).clamp(360.0, 500.0);
+    let default_pos = egui::pos2(
+        (screen_rect.center().x - dialog_width * 0.5).max(16.0),
+        (screen_rect.center().y - dialog_height * 0.5).max(16.0),
+    );
+
+    egui::Window::new("データベース情報")
+        .id(egui::Id::unique("ququ_db_info_modal_v2"))
+        .order(egui::Order::Foreground)
+        .default_pos(default_pos)
+        .open(&mut open)
+        .fixed_size([dialog_width, dialog_height])
+        .min_width(dialog_width)
+        .max_width(dialog_width)
+        .min_height(dialog_height)
+        .max_height(dialog_height)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            let Some(prof) = state.active_profile.clone() else {
+                ui.label("データベースに接続されていません。");
+                return;
+            };
+
+            ui.vertical(|ui| {
+                let available_height = (ui.available_height() - 40.0).max(200.0);
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(ui.available_width(), available_height),
+                    egui::Layout::left_to_right(Align::TOP),
+                    |ui| {
+                        // 左ペイン：カテゴリ一覧
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(LEFT_PANE_W, available_height),
+                            egui::Layout::top_down_justified(Align::LEFT),
+                            |ui| {
+                                ui.set_width(LEFT_PANE_W);
+                                for (idx, name) in categories.iter().enumerate() {
+                                    if ui.selectable_label(selected_cat == idx, *name).clicked() {
+                                        selected_cat = idx;
+                                    }
+                                }
+                            },
+                        );
+
+                        ui.separator();
+
+                        // 右ペイン：選択カテゴリの詳細（実データ表表示）
+                        let right_pane_width = (dialog_width - LEFT_PANE_W - 44.0).max(240.0);
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(right_pane_width, available_height),
+                            egui::Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_width(right_pane_width);
+                                ui.set_max_width(right_pane_width);
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                egui::ScrollArea::both()
+                                    .id_salt("db_info_dialog_scroll")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.heading(
+                                                categories
+                                                    .get(selected_cat)
+                                                    .copied()
+                                                    .unwrap_or("データベース情報"),
+                                            );
+                                            ui.add_space(6.0);
+
+                                            // カテゴリ 0 の先頭にはプロファイル基本情報を表示
+                                            if selected_cat == 0 {
+                                                egui::Grid::new("db_info_overview_grid")
+                                                    .num_columns(2)
+                                                    .min_col_width(140.0)
+                                                    .spacing([12.0, 5.0])
+                                                    .show(ui, |ui| {
+                                                        ui.style_mut().wrap_mode =
+                                                            Some(egui::TextWrapMode::Extend);
+                                                        ui.label("接続名:");
+                                                        ui.label(&prof.name);
+                                                        ui.end_row();
+                                                        ui.label("環境:");
+                                                        ui.label(prof.env.badge_text());
+                                                        ui.end_row();
+                                                        ui.label("DBMS:");
+                                                        ui.label(prof.db_type.label());
+                                                        ui.end_row();
+                                                        ui.label("接続先:");
+                                                        ui.label(prof.display_target());
+                                                        ui.end_row();
+                                                        ui.label("ユーザー / スキーマ:");
+                                                        ui.label(if prof.username.is_empty() {
+                                                            "(なし)"
+                                                        } else {
+                                                            &prof.username
+                                                        });
+                                                        ui.end_row();
+                                                        ui.label("セッション状態:");
+                                                        ui.label(if state.read_only_session {
+                                                            "読み取り専用"
+                                                        } else {
+                                                            "更新許可"
+                                                        });
+                                                        ui.end_row();
+                                                    });
+                                                ui.add_space(10.0);
+                                            }
+
+                                            if state.db_info_loading {
+                                                ui.horizontal(|ui| {
+                                                    ui.spinner();
+                                                    ui.label("データベース情報を取得中...");
+                                                });
+                                            } else if let Some(snapshot) = &state.db_info_snapshot {
+                                                let matching: Vec<_> = snapshot
+                                                    .sections
+                                                    .iter()
+                                                    .enumerate()
+                                                    .filter(|(_, s)| s.category_idx == selected_cat)
+                                                    .collect();
+                                                if matching.is_empty() {
+                                                    ui.label(
+                                                        RichText::new("表示できる情報はありません。")
+                                                            .color(Color32::GRAY),
+                                                    );
+                                                }
+                                                for (sec_idx, sec) in matching {
+                                                    ui.label(RichText::new(&sec.title).strong());
+                                                    ui.add_space(2.0);
+                                                    if let Some(err) = &sec.error {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "取得不可（権限不足または未対応）: {err}"
+                                                            ))
+                                                            .small()
+                                                            .color(Color32::from_rgb(210, 120, 60)),
+                                                        );
+                                                    } else if sec.rows.is_empty() {
+                                                        ui.label(
+                                                            RichText::new("(データなし)")
+                                                                .small()
+                                                                .color(Color32::GRAY),
+                                                        );
+                                                    } else {
+                                                        egui::Grid::new((
+                                                            "db_info_sec_grid",
+                                                            sec_idx,
+                                                        ))
+                                                        .striped(true)
+                                                        .num_columns(sec.columns.len().max(1))
+                                                        .spacing([12.0, 4.0])
+                                                        .show(ui, |ui| {
+                                                            ui.style_mut().wrap_mode =
+                                                                Some(egui::TextWrapMode::Extend);
+                                                            for col in &sec.columns {
+                                                                ui.label(
+                                                                    RichText::new(col)
+                                                                        .strong()
+                                                                        .small(),
+                                                                );
+                                                            }
+                                                            ui.end_row();
+                                                            for row in &sec.rows {
+                                                                for cell in row {
+                                                                    ui.label(cell);
+                                                                }
+                                                                ui.end_row();
+                                                            }
+                                                        });
+                                                    }
+                                                    ui.add_space(10.0);
+                                                }
+                                            }
+                                        });
+                                    });
+                            },
+                        );
+                    },
+                );
+
+                ctx.data_mut(|d| d.insert_temp(cat_id, selected_cat));
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!state.db_info_loading, egui::Button::new("再読込"))
+                        .clicked()
+                    {
+                        reload_clicked = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("閉じる").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+        });
+
+    if reload_clicked {
+        actions.push(AppAction::LoadDbInfo);
+    }
+    if close_clicked || !open {
+        state.show_db_info_dialog = false;
+    }
 }
 
 /// ヘルプメニューから開くバージョン情報ダイアログを描画する。

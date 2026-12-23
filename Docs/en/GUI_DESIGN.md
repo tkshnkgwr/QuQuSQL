@@ -13,36 +13,32 @@ Inheriting the strengths of the reference screen (OSqlEdit)—**"minimal eye mov
 
 ```text
 +---------------------------------------------------------------------------------------+
-| [★Oracle (User@DBNAME)] - QuQuSQL - [Query1.sql *]                       [_][□][×] |
+| [Env] ConnName (User@DBNAME) - QuQuSQL - [Query1.sql *]                   [_][□][×] |
 +---------------------------------------------------------------------------------------+
-| File(F)  Edit(E)  SQL(Q)  View(V)  Connection(C)  Help(H)                             |
+| File(F)  Edit(E)  SQL(Q)  Connection(C)  Help(H)                                      |
 +---------------------------------------------------------------------------------------+
-| [New][Open][Save] | [▶Run (F5)][Commit][Rollback] | [Find/Repl][Browser(F8)][Connect] |
+| [New][Open][Save] | [▶Run][Explain] | [⚙Settings][🔌Connect][🗄DB Info]    [◧Browser] |
 +---------------------------------------------------------------------------------------+
 | [Query1.sql * ×] [USERS (Grid) ×] [+]                   | owner  [USER1           ▼]  |
 +---------------------------------------------------------+ type   [TABLE           ▼]  |
 |    |0        10        20        30        40        50 | filter [____________▼][clr] |
 |  1 |select * from dual;                                 +-----------------------------+
-| 2   |                                          | TABLE_NAME           | COMMENTS |
-| :-- | :--------------------------------------- | :------------------- | :------- |
-| 4   |                                          | ROLES                | Roles    |
-|     | [Top-Left Pane: SQL Editor]              | ORDERS               | Orders   |
-|     | (Line No, Ruler, Invisibles, Completion) | PRODUCTS             | Products |
-|     |                                          | ... (Virtual Scroll) |          |
+|  2 |                                                    | OBJECT_NAME       | COMMENTS|
+|  3 |                                                    | ROLES             | Roles   |
+|  4 | [Top-Left Pane: SQL Editor]                        | ORDERS            | Orders  |
+|    | (Line No, Ruler, Invisibles, Completion)           | PRODUCTS          | Products|
+|    |                                                    | ... (Virtual Scroll)        |
 +======================(Horizontal Splitter)==============+=====(Horizontal Splitter)===+
-| [Log / Explain] [Result Grid (1 row)] [DBMS_OUTPUT]     | [Column][Index][Const...▶]  |
+| [Log] [Result Grid (1 row)] [Explain] [History] [Lib]   | [Column][Index][Const...▶]  |
 +---------------------------------------------------------+ filter [____________▼][clr] |
 | -- 2026/11/26 18:09:51                                  +-----------------------------+
-| select * from dual                              | column name             | type   | n   | cmt  |
-| :---------------------------------------------- | :---------------------- | :----- | :-- | :--- |
-|                                                 | USER_NAME               | VARC.. | N   | Name |
-| select * from dual                              | EMAIL                   | VARC.. | Y   | Mail |
-| ---------------- Explain Plan ----------------  | CREATED_AT              | DATE   | N   | Crtd |
-| SELECT STATEMENT   Cost = 2                     | ...                     |        |     |      |
-| TABLE ACCESS FULL DUAL                          |                         |        |     |      |
-| [Bottom-Left Pane: Results / Log / Plan / Grid] | [Bottom-Right: Details] |        |     |      |
+| select * from dual                                      | column name | type   | n    |
+| ---------------- Explain Plan ----------------          | USER_NAME   | VARC.. | N    |
+| SELECT STATEMENT   Cost = 2                             | EMAIL       | VARC.. | Y    |
+| TABLE ACCESS FULL DUAL                                  | CREATED_AT  | DATE   | N    |
+| [Bottom-Left Pane: Results / Log / Plan / Grid]         | [Bottom-Right: Details]     |
 +---------------------------------------------------------+-----------------------------+
-| SJIS, CRLF(\r\n) | User@DBNAME | Tx: Clean | Ln 1, Col 16 | Sel: 1 cell               |
+| UTF-8, CRLF(\r\n) | User@DBNAME | Tx: Clean | Ln 1, Col 16 | Sel: 1 cell              |
 +---------------------------------------------------------------------------------------+
 ```
 
@@ -167,7 +163,7 @@ Displays fixed segments from left to right:
 | :-------------------------------------------- | :-------------------------------------- | :-------------------------------------------------- |
 | Execute SQL (statement at cursor / selection) | `Ctrl + Enter` or `F5`                  | `F5` also bound for OSqlEdit compatibility          |
 | Execute SQL Sequentially (entire script)      | `Ctrl + Shift + Enter`                  | Executes semicolon-delimited statements in sequence |
-| Get Explain Plan                              | `Ctrl + E`                              | Explain Plan                                        |
+| Get Explain Plan                              | `F9`                                    | Explain Plan                                        |
 | Cancel Running Query                          | `Esc`                                   | Active only during execution                        |
 | Trigger Code Completion                       | `Ctrl + Space`                          | Auto-popup can also be configured                   |
 | Show Parameter Hints                          | `Ctrl + Shift + Space`                  | Function arguments popup                            |

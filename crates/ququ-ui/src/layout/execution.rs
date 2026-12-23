@@ -58,7 +58,13 @@ pub(super) fn request_execute_current_sql(state: &mut UiState, actions: &mut Vec
         .selection_byte_range
         .and_then(|r| clamp_char_range(&tab.text, r))
     {
-        tab.text[a..b].trim().to_string()
+        let selected = tab.text[a..b].trim();
+        // 選択範囲に複数文（`;` 区切り）が含まれている場合は、連続実行（エラー時停止）へ委譲する
+        if split_statements(selected).len() > 1 {
+            request_execute_script(state, actions);
+            return;
+        }
+        selected.to_string()
     } else if let Some(stmt) = statement_at_offset(&tab.text, tab.cursor_byte_offset) {
         stmt.sql.to_string()
     } else {
@@ -278,7 +284,11 @@ pub(super) fn request_execute_script(state: &mut UiState, actions: &mut Vec<AppA
         tab.text.as_str()
     };
 
-    let (clean_script, pre_binds) = extract_bind_directives_from_script(source_text);
+    // タブ全体の `!bind` ディレクティブも取り込み、選択範囲内の `!bind` で上書きマージする
+    let (_, tab_binds) = extract_bind_directives_from_script(&tab.text);
+    let (clean_script, local_binds) = extract_bind_directives_from_script(source_text);
+    let mut pre_binds = tab_binds;
+    pre_binds.extend(local_binds);
     let dialect = current_sql_dialect(state);
     let applied_script = if pre_binds.is_empty() {
         clean_script
@@ -468,6 +478,7 @@ pub(super) fn request_execute_script_statements(
 }
 
 /// ツールバーやメニューからのコミット押下時に確認ガードを通す。
+#[allow(dead_code)]
 pub(super) fn request_commit(state: &mut UiState, actions: &mut Vec<AppAction>) {
     let is_prod = state.is_production();
     let confirm_commit = state

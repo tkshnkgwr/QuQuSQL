@@ -48,8 +48,8 @@ pub use grid_edit::{
     RowKey, SelectionStats, SqlDialect, compute_selection_stats, parse_cell_input,
 };
 pub use metadata::{
-    ColumnDetail, ConstraintDetail, DbGrepHit, IndexDetail, ObjectDetailTab, ObjectType,
-    PrivilegeDetail, SchemaObject, TriggerDetail,
+    ColumnDetail, ConstraintDetail, DbGrepHit, DbInfoSection, DbInfoSnapshot, IndexDetail,
+    ObjectDetailTab, ObjectType, PrivilegeDetail, SchemaObject, TriggerDetail,
 };
 pub use profile::{
     AppConfig, ConnectCredentials, ConnectionProfile, CustomThemeFile, DbType, EnvironmentTier,
@@ -61,5 +61,5 @@ pub use spec_export::{
     SpecExportFormat, TableSpec, export_table_specs_csv, export_table_specs_html,
     export_table_specs_markdown, export_table_specs_xlsx,
 };
-pub use tns::{TnsEntry, find_tnsnames_path, parse_tnsnames};
+pub use tns::{TnsEntry, find_tnsnames_path, parse_tnsnames, read_tnsnames_file};
 pub use value::CellValue;

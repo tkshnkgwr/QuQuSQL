@@ -11,15 +11,16 @@ use bottom_panes::{
     render_sql_lib_pane,
 };
 use execution::{
-    execute_single_sql_with_guards, request_commit, request_execute_current_sql,
-    request_execute_script, request_execute_script_statements, request_explain_plan,
+    execute_single_sql_with_guards, request_execute_current_sql, request_execute_script,
+    request_execute_script_statements, request_explain_plan,
 };
 use tabs::{open_sql_file, render_sql_tab_bar, save_active_tab};
 
 use crate::browser::{render_object_detail_pane, render_object_list_pane};
 use crate::dialogs::{
     BindSubmitResult, open_disconnect_confirm, open_settings_dialog, render_bind_dialog,
-    render_confirm_modal, render_login_dialog, render_settings_dialog, render_version_dialog,
+    render_confirm_modal, render_db_info_dialog, render_login_dialog, render_settings_dialog,
+    render_version_dialog,
 };
 use crate::editor::{
     EditorPaneContext, format_active_sql, indent_selection, refresh_completion_items,
@@ -198,63 +199,6 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
                     request_explain_plan(state, &mut actions);
                     ui.close();
                 }
-                ui.separator();
-                if ui
-                    .add_enabled(
-                        connected && !state.busy && !state.read_only_session,
-                        egui::Button::new("Commit"),
-                    )
-                    .clicked()
-                {
-                    request_commit(state, &mut actions);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(connected && !state.busy, egui::Button::new("Rollback"))
-                    .clicked()
-                {
-                    actions.push(AppAction::Rollback);
-                    ui.close();
-                }
-            });
-
-            ui.menu_button("表示(V)", |ui| {
-                if ui
-                    .checkbox(
-                        &mut state.window_state.show_browser,
-                        "オブジェクトブラウザ (F8)",
-                    )
-                    .clicked()
-                {
-                    ui.close();
-                }
-                if ui
-                    .checkbox(
-                        &mut state.editor_opts.show_ruler,
-                        "上部カラムルーラーを表示",
-                    )
-                    .clicked()
-                {
-                    ui.close();
-                }
-                if ui
-                    .checkbox(&mut state.editor_opts.show_invisibles, "空白・タブを可視化")
-                    .clicked()
-                {
-                    ui.close();
-                }
-                if ui
-                    .checkbox(&mut state.config.dark_mode, "ダークテーマ")
-                    .clicked()
-                {
-                    actions.push(AppAction::SaveConfig);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("設定... (Ctrl+,)").clicked() {
-                    open_settings_dialog(state);
-                    ui.close();
-                }
             });
 
             ui.menu_button("接続(C)", |ui| {
@@ -262,6 +206,17 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
                     state.login_dialog.open = true;
                     ui.close();
                 }
+                if ui
+                    .add_enabled(
+                        state.active_profile.is_some(),
+                        egui::Button::new("データベース情報..."),
+                    )
+                    .clicked()
+                {
+                    state.show_db_info_dialog = true;
+                    ui.close();
+                }
+                ui.separator();
                 if ui
                     .add_enabled(state.active_profile.is_some(), egui::Button::new("切断"))
                     .clicked()
@@ -330,104 +285,277 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
     // 3. ツールバー
     egui::Panel::top("toolbar_panel").show(ui, |ui| {
         ui.horizontal(|ui| {
-            if ui.button("新規").clicked() {
+            // 新規（右上折り返しドキュメント＋中央の＋）
+            if toolbar_icon_button(ui, "新規", true, |painter, p, stroke| {
+                let outline = vec![
+                    p(-0.62, -0.82),
+                    p(0.22, -0.82),
+                    p(0.62, -0.42),
+                    p(0.62, 0.82),
+                    p(-0.62, 0.82),
+                    p(-0.62, -0.82),
+                ];
+                painter.add(egui::Shape::line(outline, stroke));
+                painter.add(egui::Shape::line(
+                    vec![p(0.22, -0.82), p(0.22, -0.42), p(0.62, -0.42)],
+                    stroke,
+                ));
+                painter.line_segment([p(0.0, -0.10), p(0.0, 0.48)], stroke);
+                painter.line_segment([p(-0.29, 0.19), p(0.29, 0.19)], stroke);
+            }) {
                 state.add_new_tab();
             }
-            if ui.button("開く").clicked() {
+
+            // 開く（タブ付きフォルダ）
+            if toolbar_icon_button(ui, "開く", true, |painter, p, stroke| {
+                let folder = vec![
+                    p(-0.82, -0.62),
+                    p(-0.22, -0.62),
+                    p(-0.04, -0.36),
+                    p(0.82, -0.36),
+                    p(0.82, 0.66),
+                    p(-0.82, 0.66),
+                    p(-0.82, -0.62),
+                ];
+                painter.add(egui::Shape::line(folder, stroke));
+            }) {
                 open_sql_file(state);
             }
-            if ui.button("保存").clicked() {
+
+            // 保存（フロッピーディスク線画）
+            if toolbar_icon_button(ui, "保存", true, |painter, p, stroke| {
+                let outer = vec![
+                    p(-0.74, -0.74),
+                    p(0.46, -0.74),
+                    p(0.74, -0.46),
+                    p(0.74, 0.74),
+                    p(-0.74, 0.74),
+                    p(-0.74, -0.74),
+                ];
+                painter.add(egui::Shape::line(outer, stroke));
+                let shutter = egui::Rect::from_min_max(p(-0.42, -0.74), p(0.28, -0.22));
+                painter.rect_stroke(
+                    shutter,
+                    egui::CornerRadius::same(0),
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                let label = egui::Rect::from_min_max(p(-0.46, 0.12), p(0.46, 0.74));
+                painter.rect_stroke(
+                    label,
+                    egui::CornerRadius::same(0),
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }) {
                 save_active_tab(state, false);
             }
+
             ui.separator();
 
             let connected = state.active_profile.is_some();
-            if ui
-                .add_enabled(connected && !state.busy, egui::Button::new("▶ 実行 (F5)"))
-                .clicked()
-            {
+            // 実行（右向き三角の線画）
+            if toolbar_icon_button(
+                ui,
+                "実行 (F5)",
+                connected && !state.busy,
+                |painter, p, stroke| {
+                    let tri = vec![
+                        p(-0.48, -0.72),
+                        p(0.68, 0.0),
+                        p(-0.48, 0.72),
+                        p(-0.48, -0.72),
+                    ];
+                    painter.add(egui::Shape::line(tri, stroke));
+                },
+            ) {
                 request_execute_current_sql(state, &mut actions);
             }
-            if ui
-                .add_enabled(connected && !state.busy, egui::Button::new("▶▶ 全実行"))
-                .on_hover_text("スクリプト全体を一括実行 (Ctrl+Shift+Enter)")
-                .clicked()
+
+            if state.busy
+                && toolbar_icon_button(ui, "停止 (Esc)", true, |painter, p, stroke| {
+                    let sq = egui::Rect::from_min_max(p(-0.52, -0.52), p(0.52, 0.52));
+                    painter.rect_stroke(
+                        sq,
+                        egui::CornerRadius::same(1),
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                })
             {
-                request_execute_script(state, &mut actions);
+                actions.push(AppAction::CancelQuery);
             }
-            if state.busy {
-                let stop_btn =
-                    egui::Button::new(RichText::new("⏹ 停止 (Esc)").color(Color32::WHITE).strong())
-                        .fill(Color32::from_rgb(200, 45, 45));
-                if ui
-                    .add(stop_btn)
-                    .on_hover_text("実行中のクエリを中断します (Esc)")
-                    .clicked()
-                {
-                    actions.push(AppAction::CancelQuery);
-                }
-            }
-            if ui
-                .add_enabled(
-                    connected && !state.busy && !state.read_only_session,
-                    egui::Button::new("Commit"),
-                )
-                .clicked()
-            {
-                request_commit(state, &mut actions);
-            }
-            if ui
-                .add_enabled(connected && !state.busy, egui::Button::new("Rollback"))
-                .clicked()
-            {
-                actions.push(AppAction::Rollback);
-            }
-            if ui
-                .add_enabled(connected && !state.busy, egui::Button::new("実行計画"))
-                .on_hover_text("カーソル位置の SQL の実行計画 (Explain Plan) を表示 (F9)")
-                .clicked()
-            {
+
+            // 実行計画（上部ノードから下部2ノードへのツリー線画）
+            if toolbar_icon_button(
+                ui,
+                "実行計画 (F9)",
+                connected && !state.busy,
+                |painter, p, stroke| {
+                    let top = egui::Rect::from_min_max(p(-0.34, -0.74), p(0.34, -0.26));
+                    let bl = egui::Rect::from_min_max(p(-0.80, 0.26), p(-0.14, 0.74));
+                    let br = egui::Rect::from_min_max(p(0.14, 0.26), p(0.80, 0.74));
+                    for r in [top, bl, br] {
+                        painter.rect_stroke(
+                            r,
+                            egui::CornerRadius::same(1),
+                            stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    painter.line_segment([p(0.0, -0.26), p(0.0, 0.0)], stroke);
+                    painter.line_segment([p(-0.47, 0.0), p(0.47, 0.0)], stroke);
+                    painter.line_segment([p(-0.47, 0.0), p(-0.47, 0.26)], stroke);
+                    painter.line_segment([p(0.47, 0.0), p(0.47, 0.26)], stroke);
+                },
+            ) {
                 request_explain_plan(state, &mut actions);
             }
+
             ui.separator();
 
-            if ui
-                .button("SQL整形")
-                .on_hover_text("選択範囲またはタブ全体の SQL を整形 (Ctrl+Shift+F)")
-                .clicked()
-                && let Some(tab) = state.active_tab_mut()
-            {
-                format_active_sql(tab);
-                state.status_notice = Some("SQL を整形しました。".to_string());
+            // 詳細設定（歯車線画）
+            if toolbar_icon_button(ui, "詳細設定 (Ctrl+,)", true, |painter, p, stroke| {
+                painter.circle_stroke(p(0.0, 0.0), 2.1, stroke);
+                let gear_pts = vec![
+                    p(-0.16, -0.86),
+                    p(0.16, -0.86),
+                    p(0.21, -0.62),
+                    p(0.40, -0.55),
+                    p(0.60, -0.67),
+                    p(0.80, -0.47),
+                    p(0.66, -0.27),
+                    p(0.71, -0.10),
+                    p(0.91, -0.04),
+                    p(0.91, 0.16),
+                    p(0.71, 0.22),
+                    p(0.63, 0.39),
+                    p(0.74, 0.57),
+                    p(0.54, 0.77),
+                    p(0.34, 0.64),
+                    p(0.17, 0.70),
+                    p(0.11, 0.87),
+                    p(-0.11, 0.87),
+                    p(-0.17, 0.70),
+                    p(-0.34, 0.64),
+                    p(-0.54, 0.77),
+                    p(-0.74, 0.57),
+                    p(-0.63, 0.39),
+                    p(-0.71, 0.22),
+                    p(-0.91, 0.16),
+                    p(-0.91, -0.04),
+                    p(-0.71, -0.10),
+                    p(-0.66, -0.27),
+                    p(-0.80, -0.47),
+                    p(-0.60, -0.67),
+                    p(-0.40, -0.55),
+                    p(-0.21, -0.62),
+                    p(-0.16, -0.86),
+                ];
+                painter.add(egui::Shape::line(gear_pts, stroke));
+            }) {
+                open_settings_dialog(state);
             }
-            if ui.button("検索/置換").clicked() {
-                state.find_replace.open = !state.find_replace.open;
+
+            // 接続設定（案B：プラグ線画）
+            if toolbar_icon_button(ui, "接続設定", true, |painter, p, stroke| {
+                // ピン 2 本
+                painter.line_segment([p(-0.31, -0.86), p(-0.31, -0.36)], stroke);
+                painter.line_segment([p(0.31, -0.86), p(0.31, -0.36)], stroke);
+                // プラグ本体
+                let body = vec![
+                    p(-0.60, -0.36),
+                    p(0.60, -0.36),
+                    p(0.60, 0.08),
+                    p(0.42, 0.42),
+                    p(0.16, 0.58),
+                    p(-0.16, 0.58),
+                    p(-0.42, 0.42),
+                    p(-0.60, 0.08),
+                    p(-0.60, -0.36),
+                ];
+                painter.add(egui::Shape::line(body, stroke));
+                // 下部ケーブル
+                painter.line_segment([p(0.0, 0.58), p(0.0, 0.92)], stroke);
+            }) {
+                state.login_dialog.open = true;
             }
-            if ui.button("ブラウザ(F8)").clicked() {
-                state.window_state.show_browser = !state.window_state.show_browser;
+
+            // データベース情報（案A：データベースシリンダー線画）
+            if toolbar_icon_button(
+                ui,
+                "データベース情報",
+                connected,
+                |painter, p, stroke| {
+                    let segs = 12usize;
+                    let rx = 0.72_f32;
+                    let ry = 0.25_f32;
+                    let top_ellipse: Vec<egui::Pos2> = (0..=segs)
+                        .map(|i| {
+                            let t = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                            p(t.cos() * rx, -0.64 + t.sin() * ry)
+                        })
+                        .collect();
+                    painter.add(egui::Shape::line(top_ellipse, stroke));
+                    painter.line_segment([p(-rx, -0.64), p(-rx, 0.64)], stroke);
+                    painter.line_segment([p(rx, -0.64), p(rx, 0.64)], stroke);
+                    for cy in [-0.20_f32, 0.22_f32, 0.64_f32] {
+                        let arc: Vec<egui::Pos2> = (0..=segs)
+                            .map(|i| {
+                                let t = (i as f32 / segs as f32) * std::f32::consts::PI;
+                                p(t.cos() * rx, cy + t.sin() * ry)
+                            })
+                            .collect();
+                        painter.add(egui::Shape::line(arc, stroke));
+                    }
+                },
+            ) {
+                state.show_db_info_dialog = true;
             }
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("設定...").clicked() {
-                    open_settings_dialog(state);
+                // 最右端：vivivi の Minimap アイコンと同形のブラウザ表示トグルボタン（アイコンのみ）
+                let active = state.window_state.show_browser;
+                let (btn_rect, btn_resp) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 20.0), Sense::click());
+                let btn_resp = btn_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("ブラウザ表示");
+                if btn_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(btn_rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
                 }
-                if ui.button("接続設定...").clicked() {
-                    state.login_dialog.open = true;
+                let color = if active || btn_resp.hovered() {
+                    ui.visuals().strong_text_color()
+                } else {
+                    ui.visuals().text_color()
+                };
+                let stroke = egui::Stroke::new(1.3, color);
+                let center = btn_rect.center();
+                let r = 7.0_f32;
+                let p = |x: f32, y: f32| egui::pos2(center.x + x * r, center.y + y * r);
+                let outer = egui::Rect::from_min_max(p(-0.95, -0.78), p(0.95, 0.78));
+                if active {
+                    let right = egui::Rect::from_min_max(
+                        egui::pos2(p(0.28, 0.0).x, outer.min.y),
+                        outer.max,
+                    );
+                    ui.painter().rect_filled(
+                        right,
+                        egui::CornerRadius::same(2),
+                        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 64),
+                    );
                 }
-                if let Some(prof) = &state.active_profile {
-                    let badge_bg = profile_accent_color(prof);
-                    egui::Frame::NONE
-                        .fill(badge_bg)
-                        .corner_radius(3.0)
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{} {}", prof.env.badge_text(), prof.name))
-                                    .small()
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                        });
+                ui.painter().rect_stroke(
+                    outer,
+                    egui::CornerRadius::same(2),
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter()
+                    .line_segment([p(0.28, -0.78), p(0.28, 0.78)], stroke);
+                if btn_resp.clicked() {
+                    state.window_state.show_browser = !state.window_state.show_browser;
                 }
             });
         });
@@ -570,12 +698,13 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
                 egui::vec2(right_w, total_rect.height()),
             );
 
-            // 左エリア描画（固有の id_salt を付与してウィジェット ID 衝突を防止）
+            // 左エリア描画（固有の id_salt とクリッピング矩形を付与して重なり・ID衝突を防止）
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .id_salt("left_area")
                     .max_rect(left_rect),
                 |ui| {
+                    ui.set_clip_rect(left_rect);
                     render_left_area(ui, state, theme, &mut actions);
                 },
             );
@@ -597,12 +726,13 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
                     (state.window_state.left_panel_ratio + delta).clamp(0.35, 0.85);
             }
 
-            // 右エリア描画
+            // 右エリア描画（クリッピング矩形を付与して左パネル上への重なりを防止）
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .id_salt("right_area")
                     .max_rect(right_rect),
                 |ui| {
+                    ui.set_clip_rect(right_rect);
                     render_right_area(ui, state, theme, &mut actions);
                 },
             );
@@ -626,6 +756,7 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
     }
     render_confirm_modal(ctx, state, &mut actions);
     render_version_dialog(ctx, state);
+    render_db_info_dialog(ctx, state, &mut actions);
 
     actions
 }
@@ -872,6 +1003,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
         || state.settings_dialog.open
         || state.bind_dialog.open
         || state.show_version_dialog
+        || state.show_db_info_dialog
     {
         return;
     }
@@ -975,12 +1107,56 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
 
 /// 選択統計の浮動小数点数を小数点以下最大 4 桁で整形し、末尾の冗長なゼロを省く。
 fn format_stat_num(v: f64) -> String {
+    if !v.is_finite() {
+        return "-".to_string();
+    }
     if (v - v.round()).abs() < 1e-9 && v.abs() < 1e15 {
         format!("{}", v.round() as i64)
     } else {
         let s = format!("{v:.4}");
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
+}
+
+/// ツールバー用のシンプルな単色線画アイコンボタン（22×20px・文字なし・ツールチップ付き）を描画する。
+fn toolbar_icon_button(
+    ui: &mut Ui,
+    tooltip: &str,
+    enabled: bool,
+    draw: impl FnOnce(&egui::Painter, &dyn Fn(f32, f32) -> egui::Pos2, egui::Stroke),
+) -> bool {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 20.0), sense);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+    .on_hover_text(tooltip);
+
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+
+    let color = if !enabled {
+        ui.visuals().weak_text_color()
+    } else if resp.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let stroke = egui::Stroke::new(1.3, color);
+    let center = rect.center();
+    let r = 7.0_f32;
+    let p = |x: f32, y: f32| egui::pos2(center.x + x * r, center.y + y * r);
+    draw(ui.painter(), &p, stroke);
+
+    enabled && resp.clicked()
 }
 
 #[cfg(test)]

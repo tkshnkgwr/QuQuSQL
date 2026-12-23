@@ -24,7 +24,7 @@ Instead of relying on heavy Electron / JVM tools or switching between separate a
 * **Development Approach**:
   The Rust architecture and implementation are developed in active collaboration with AI (Gemini).
 * **Current Status**:
-  Currently in beta (`v0.1.1-beta`). All planned features across Phase 1 (MVP foundation, SQL execution, object browser, production safeguards), Phase 2 (direct table editing, `SAVEPOINT`-protected batch apply, range copy/aggregation, Zed-style tab bar), Phase 3 (advanced OSqlEdit features, code completion, SQL formatting, Explain Plan, bind variables, batch table specification export, execution history & SQL library), Phase 4 (in-DB grep, single-record form view, long-text/LOB editing dialog, updatable view / virtual column detection, external themes & keymap customization), and **Phase 5-0 (multi-DBMS common foundation: dialect abstraction, connection profile/form extensions, and error line extraction)** are implemented. Phase 5-1 and beyond (individual DBMS driver crates for PostgreSQL / MySQL / SQL Server) are planned for future releases.
+  Currently in beta (`v0.1.2-beta`). All planned features across Phase 1 (MVP foundation, SQL execution, object browser, production safeguards), Phase 2 (direct table editing, `SAVEPOINT`-protected batch apply, range copy/aggregation, Zed-style tab bar), Phase 3 (advanced OSqlEdit features, code completion, SQL formatting, Explain Plan, bind variables, batch table specification export, execution history & SQL library), Phase 4 (in-DB grep, single-record form view, long-text/LOB editing dialog, updatable view / virtual column detection, external themes & keymap customization), and **Phase 5-0 (multi-DBMS common foundation: dialect abstraction, connection profile/form extensions, and error line extraction)** are implemented. Phase 5-1 and beyond (individual DBMS driver crates for PostgreSQL / MySQL / SQL Server) are planned for future releases.
 * **Pure Rust & Safety First**:
   Uses Pure Rust Oracle connectivity (`oracle-rs`) requiring no Oracle Instant Client alongside bundled SQLite (`rusqlite 0.43`), with password-less profile storage, strict manual transactions, and built-in production environment guards.
 
@@ -130,8 +130,8 @@ cargo install --path crates/ququ-app
 # Install directly from GitHub (latest main)
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app
 
-# Install a specific version tag (e.g. v0.1.1-beta)
-cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.1-beta ququ-app
+# Install a specific version tag (e.g. v0.1.2-beta)
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.2-beta ququ-app
 
 # Force-update an existing installation to the latest version
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app --force
@@ -177,7 +177,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## 📚 Documentation
 
-Detailed specifications, UI designs, architecture, and test plans are organized in [Docs/README.md](./Docs/README.md) (English Hub: [Docs/en/README.md](./Docs/en/README.md)).
+Detailed specifications, UI designs, architecture, and test plans are organized in [Docs/en/README.md](./Docs/en/README.md) (Japanese: [Docs/ja/README.md](./Docs/ja/README.md)).
 
 | Document                                                 | Description                                                                             |
 | :------------------------------------------------------- | :-------------------------------------------------------------------------------------- |

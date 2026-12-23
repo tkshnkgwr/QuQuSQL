@@ -2,7 +2,7 @@
 
 現在の実装状況と仕様書（[SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)）をコードベースと照合し、**残りの細かなブラッシュアップ候補・将来バックログ**と**完了済み項目**を整理しています。
 
-> **現在の到達点 (`v0.1.1-beta`)**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズに加え、**Phase 5-0（マルチ DBMS 共通基盤整備）** が完了済みです！
+> **現在の到達点 (`v0.1.2-beta`)**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズに加え、**Phase 5-0（マルチ DBMS 共通基盤整備）** が完了済みです！
 
 ---
 
@@ -10,11 +10,16 @@
 
 全主要フェーズ完了後、仕様書との照合で残っている細かな改善ポイントです。
 
+- [ ] **自動更新機能の実装（`vivivi` の `moult-update` 方式を流用・導入） (`ququ-app`, `ququ-ui`)**
+  - `vivivi`（v1.4.0〜v1.5.0）で実装した脱皮型自己更新エンジン（`moult-update`）をベースに、GitHub Releases 照会・ダウンロード・稼働中バイナリの安全自己置換を実装
+  - OS ネイティブ証明書検証（`platform-verifier`）、Windows システムプロキシ対応、および 256KiB 1世代ローテーションの `update.log` 出力を組み込み
 - [ ] **OSqlGrid コピペ・行操作の細部強化 (`ququ-ui`)**
   - 1 セルコピー → 複数選択セルへの一括ペースト
   - 現在行の「上へ挿入」「下へ挿入」
   - 大量件数 DML 反映時の進捗インジケータ表示
-- [ ] **テーブル仕様書 Markdown の「テーブル別個別ファイル出力」選択 (`ququ-core`, `ququ-app`)**
+- [ ] **テーブル仕様書の複数テーブル選択出力の拡張 (`ququ-core`, `ququ-app`, `ququ-ui`)**
+  - オブジェクトパネルでテーブル名を複数選択した際、テーブル仕様書（Markdown / HTML / CSV）をテーブル名で作成し、選択テーブル分の個別ファイル出力か 1 ファイルへのまとめ出力かを選択できるようにする
+  - 出力先が Excel ファイル（`.xlsx`）の場合はシート別に作成する
 - [ ] **SQL エディタの `ropey` 独自エディタ本格移行 (`ququ-ui`)**
   - マウスによる `Alt + ドラッグ` 矩形選択、超巨大 SQL ファイル（数万行〜）の高速編集
 
@@ -31,6 +36,11 @@
 ---
 
 ## 3. 完了済みアーカイブ
+
+### UI 刷新・DB 情報・操作性改善（v0.1.2-beta 完了）
+- [x] **選択行の連続実行対応 (`ququ-sql`, `ququ-ui`)**: 選択範囲に `;` 区切りの複数 SQL 文（`INSERT` 連続実行等）が含まれる場合、`▶ 実行 (F5)` から自動で連続実行（エラー時停止・タブ全体 `!bind` マージ）へ委譲。
+- [x] **ツールバー単色線画アイコン化・メニュー簡素化・Vivivi スタイル設定＆DB 情報画面 (`ququ-core`, `ququ-db`, `ququ-ui`, `ququ-app`)**: ツールバーを単色線画アイコン＋ツールチップへ統一、接続中 DB 情報のタイトルバー表示、Vivivi スタイル左右 2 ペイン設定画面、および Oracle / SQLite のバージョン・文字コード・メモリ・表領域・セッションを自動収集するデータベース情報画面を追加。
+- [x] **`tnsnames.ora` 読み込み強化 (`ququ-core`, `ququ-db-oracle`, `ququ-ui`)**: UTF-8 / UTF-8 BOM / Shift-JIS (CP932) 自動判別、スペース入りカンマ区切り複数エイリアス全展開、`TNS_ADMIN` のファイル直指定・引用符トリム対応。
 
 ### Phase 5-0：マルチ DBMS 共通基盤整備（v0.1.1-beta 完了）
 - [x] **方言抽象化・プロファイル拡張 (`ququ-core`)**: `DbType` / `SqlDialect` に `Postgres` / `Mysql` / `Mssql` を追加し、`to_dialect()` / `default_port()` / `requires_password()` / `is_file_based()` を集約。`ConnectionProfile` へ `database` / `ssl_mode`（`SslMode`） / `trust_server_certificate` / `instance_name` を `#[serde(default)]` で後方互換追加。`export`（`quote_identifier` / `format_sql_literal`）の 5 方言対応。

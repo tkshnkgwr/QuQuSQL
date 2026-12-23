@@ -2,7 +2,7 @@
 
 This document cross-checks the current implementation against the specifications ([SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)) and organizes **remaining minor polish items / future backlog** alongside **completed items**.
 
-> **Current Milestone (`v0.1.1-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
+> **Current Milestone (`v0.1.2-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
 
 ---
 
@@ -10,11 +10,16 @@ This document cross-checks the current implementation against the specifications
 
 Minor improvement items remaining from cross-checking against the specifications after completing all primary phases:
 
+- [ ] **Implement Auto-Update Feature (Porting `vivivi`'s `moult-update` Architecture) (`ququ-app`, `ququ-ui`)**
+  - Introduce self-updating based on `vivivi`'s `moult-update` engine (v1.4.0–v1.5.0), supporting GitHub Releases version checks, download, and safe in-place binary replacement while running
+  - Include OS-native TLS certificate verification (`platform-verifier`), Windows system proxy support, and `update.log` output with 256 KiB single-generation rotation
 - [ ] **OSqlGrid Copy/Paste & Row Operation Refinements (`ququ-ui`)**
   - Copy 1 cell → batch paste into multiple selected cells
   - "Insert Above" / "Insert Below" relative to the current row
   - Progress indicator when applying large DML batches
-- [ ] **Per-Table Individual File Export Option for Markdown Table Specifications (`ququ-core`, `ququ-app`)**
+- [ ] **Enhanced Multi-Table Specification Export (`ququ-core`, `ququ-app`, `ququ-ui`)**
+  - When multiple tables are selected in the object panel, generate table specifications (Markdown / HTML / CSV) named after each table, with a choice between exporting individual files per table or combining into a single file
+  - When exporting to an Excel file (`.xlsx`), create a separate sheet for each table
 - [ ] **Full Migration of SQL Editor to Custom `ropey`-Based Editor (`ququ-ui`)**
   - Mouse `Alt + Drag` rectangular selection and high-speed editing for huge SQL files (tens of thousands of lines+)
 
@@ -31,6 +36,11 @@ Minor improvement items remaining from cross-checking against the specifications
 ---
 
 ## 3. Completed Archive
+
+### UI Refresh, DB Info Dialog & Usability Improvements (Completed in v0.1.2-beta)
+- [x] **Sequential Execution of Selected Lines (`ququ-sql`, `ququ-ui`)**: When the editor selection contains multiple semicolon-delimited SQL statements (e.g., consecutive `INSERT` statements), `Run (F5)` automatically delegates to sequential script execution (stop on error, merging tab-wide `!bind` directives).
+- [x] **Monochrome Line-Art Toolbar, Simplified Menus, Vivivi-Style Settings & DB Info Dialog (`ququ-core`, `ququ-db`, `ququ-ui`, `ququ-app`)**: Unified toolbar actions into monochrome line-art icons with tooltips, moved active connection display to the window title bar, redesigned Settings into a Vivivi-style 2-pane modal, and added an auto-collecting Database Info dialog for Oracle / SQLite (version, charset, memory, tablespaces, sessions/parameters).
+- [x] **Enhanced `tnsnames.ora` Parsing & Loading (`ququ-core`, `ququ-db-oracle`, `ququ-ui`)**: Added automatic UTF-8 / UTF-8 BOM / Shift-JIS (CP932) detection, full expansion of spaced comma-separated aliases, and trimmed/direct file path support for `TNS_ADMIN`.
 
 ### Phase 5-0: Multi-DBMS Common Foundation (Completed in v0.1.1-beta)
 - [x] **Dialect Abstraction & Profile Extensions (`ququ-core`)**: Added `Postgres` / `Mysql` / `Mssql` to `DbType` / `SqlDialect` and consolidated `to_dialect()` / `default_port()` / `requires_password()` / `is_file_based()`. Extended `ConnectionProfile` backward-compatibly (`#[serde(default)]`) with `database`, `ssl_mode` (`SslMode`), `trust_server_certificate`, and `instance_name`. Added 5-dialect support to `export` (`quote_identifier` / `format_sql_literal`).

@@ -8,6 +8,34 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [0.1.2-beta] - 2026-12-23
+
+### Added
+- **Database Info Dialog (`ququ-core`, `ququ-db`, `ququ-ui`, `ququ-app`)**:
+  - Added a dedicated Vivivi-style 2-pane modal accessible from the toolbar (database cylinder icon) and `Connection(C) → Database Info...`.
+  - Automatically queries and displays live tabular information in the background for Oracle (`V$VERSION`, `V$DATABASE`, `NLS_DATABASE_PARAMETERS`, `V$SGA`, `V$PGASTAT`, `DBA_TABLESPACES` / `USER_TABLESPACES`, `V$SESSION`, `V$PARAMETER`) and SQLite (version and `PRAGMA` diagnostics), with automatic fallback when DBA privileges are unavailable.
+- **Sequential Execution of Selected SQL Statements (`ququ-ui`)**:
+  - Extended `Run (F5)` so that when the editor selection contains multiple semicolon-delimited SQL statements (such as consecutive `INSERT`s), it automatically delegates to sequential execution (stop on error, merging tab-wide `!bind` directives).
+
+### Changed
+- **Toolbar & Menu Bar Refresh (`ququ-ui`)**:
+  - Unified toolbar buttons (New, Open, Save, Run, Stop, Explain Plan, Settings gear, Connection plug, Database Info cylinder, and right-aligned Browser toggle) into monochrome line-art icons with tooltips.
+  - Simplified menus by removing the `View(V)` menu, Commit/Rollback items from `SQL`, and redundant toolbar buttons; consolidated ruler, invisible characters, and dark mode toggles into the Settings dialog.
+- **Vivivi-Style Settings Dialog (`ququ-ui`)**:
+  - Redesigned the Settings dialog into a fixed-size 2-pane modal with a dimmed backdrop and 4 categories (Display & Editor / Query & Connection / Safety Guards / Keymap), including rollback of `editor_opts` on cancel.
+- **Dependency Updates (`Cargo.lock`)**:
+  - Ran `cargo update` to update dependencies (`egui` / `eframe` `0.38.1`, `tokio` `1.55.0`, `rustls` `0.23.49`, `cc` `1.15.0`, etc.).
+
+### Fixed
+- **Enhanced `tnsnames.ora` Loading & Parsing (`ququ-core`, `ququ-db-oracle`, `ququ-ui`)**:
+  - Added automatic UTF-8 / UTF-8 BOM / Shift-JIS (CP932) decoding, full expansion of spaced comma-separated aliases, direct file path & quote trimming for `TNS_ADMIN`, and `LazyLock` regex caching.
+- **UI Interaction & Rendering Fixes (`ququ-ui`)**:
+  - Moved keyboard focus to the object list on row click so the SQL editor cursor no longer moves unintentionally.
+  - Added `set_clip_rect` to the split panes to prevent the object browser from overlapping and bleeding onto the SQL editor pane.
+  - Suppressed global shortcuts while the Database Info dialog is open and hardened slice bounds in `query_info_section`.
+
+---
+
 ## [0.1.1-beta] - 2026-12-10
 
 ### Added (Phase 5-0: Multi-DBMS Common Foundation & CI/Quality Improvements)

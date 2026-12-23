@@ -351,6 +351,8 @@ pub struct SettingsDialogState {
     pub open: bool,
     /// ダイアログを開く前の設定バックアップ（キャンセル時のロールバック用）
     pub backup: Option<AppConfig>,
+    /// ダイアログを開く前のエディタ表示オプションバックアップ（キャンセル時のロールバック用）
+    pub editor_opts_backup: Option<EditorOptions>,
 }
 
 /// UI 層から `ququ-app`（DB ワーカー連携層）へ発行するアクション。
@@ -467,6 +469,8 @@ pub enum AppAction {
     SaveConfig,
     /// テーブル編集グリッドの WHERE / ORDER BY 抽出条件履歴を保存
     SaveFilterHistory,
+    /// 接続中データベースの詳細情報（バージョン・文字コード・メモリ・表領域等）を取得する
+    LoadDbInfo,
     /// 指定 SQL の実行計画（Explain Plan）を取得する
     ExplainPlan {
         /// 解析対象の SQL 文
@@ -826,6 +830,12 @@ pub struct UiState {
     pub settings_dialog: SettingsDialogState,
     /// バージョン情報ダイアログ表示フラグ
     pub show_version_dialog: bool,
+    /// データベース情報ダイアログの表示状態。
+    pub show_db_info_dialog: bool,
+    /// 接続中データベースから取得済みの詳細情報スナップショット。
+    pub db_info_snapshot: Option<ququ_core::DbInfoSnapshot>,
+    /// データベース詳細情報の取得中フラグ。
+    pub db_info_loading: bool,
     /// 表示中の安全確認モーダル
     pub confirm_modal: Option<ConfirmModal>,
     /// 終了確認中フラグ
@@ -934,6 +944,9 @@ impl UiState {
             login_dialog,
             settings_dialog: SettingsDialogState::default(),
             show_version_dialog: false,
+            show_db_info_dialog: false,
+            db_info_snapshot: None,
+            db_info_loading: false,
             confirm_modal: None,
             pending_exit: false,
             allow_force_exit: false,

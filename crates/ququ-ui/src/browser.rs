@@ -271,6 +271,10 @@ pub fn render_object_list_pane(
 
         // クリック修飾キー（Ctrl / Shift / 単独）に応じた複数選択＆詳細ペイン更新
         if let Some((idx, filt_pos)) = clicked_obj {
+            // SQL エディタからフォーカスを外し、以降のキーボード操作等でエディタのカーソルが連動しないようにする
+            let list_focus_id = ui.make_persistent_id("object_list_table_focus");
+            ui.memory_mut(|m| m.request_focus(list_focus_id));
+
             if ctrl_held {
                 if !state.selected_object_indices.remove(&idx) {
                     state.selected_object_indices.insert(idx);

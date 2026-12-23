@@ -221,6 +221,28 @@ pub struct DbGrepHit {
     pub matched_text: String,
 }
 
+/// データベース情報画面の 1 セクション（クエリ実行結果 1 表分）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbInfoSection {
+    /// 所属カテゴリ番号（0: 概要, 1: 文字コード, 2: メモリ, 3: 表領域, 4: セッション・パラメータ）。
+    pub category_idx: usize,
+    /// セクション見出し。
+    pub title: String,
+    /// カラム名一覧。
+    pub columns: Vec<String>,
+    /// 行データ（文字列化済みセル）。
+    pub rows: Vec<Vec<String>>,
+    /// 権限不足などで取得できなかった場合のエラーメッセージ。
+    pub error: Option<String>,
+}
+
+/// 接続中データベースから収集した詳細情報スナップショット。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DbInfoSnapshot {
+    /// 収集済みセクション一覧。
+    pub sections: Vec<DbInfoSection>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

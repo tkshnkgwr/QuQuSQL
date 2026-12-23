@@ -4,12 +4,23 @@
 //! エイリアス名・ホスト・ポート・サービス名・SID を抽出します。
 
 use regex::Regex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+static RE_HOST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)HOST\s*=\s*([^)\s]+)").expect("valid HOST regex"));
+static RE_PORT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)PORT\s*=\s*(\d+)").expect("valid PORT regex"));
+static RE_SVC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)SERVICE_NAME\s*=\s*([^)\s]+)").expect("valid SERVICE_NAME regex")
+});
+static RE_SID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)SID\s*=\s*([^)\s]+)").expect("valid SID regex"));
 
 /// `tnsnames.ora` から抽出した 1 エントリ分の接続先情報。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TnsEntry {
-    /// TNS 接続エイリアス名（カンマ区切りで複数指定されている場合は先頭エイリアス）。
+    /// TNS 接続エイリアス名（カンマ区切りで複数指定されている場合はそれぞれ個別エントリとして展開）。
     pub alias: String,
     /// ホスト名または IP アドレス。
     pub host: String,
@@ -31,7 +42,7 @@ pub struct TnsEntry {
 ///
 /// # 仕様・制約
 /// - 行頭の `#` コメント行は無視されます。
-/// - `ALIAS1, ALIAS2 = (DESCRIPTION = ...)` のような複数エイリアス指定では先頭名を `alias` に採用します。
+/// - `ALIAS1, ALIAS2 = (DESCRIPTION = ...)` のような複数エイリアス指定はすべてのエイリアスを個別エントリとして抽出します。
 /// - `PORT` 記述が省略されている場合は Oracle 標準の `1521` にフォールバックします。
 /// - `HOST` が見つからない不完全・不正なブロックはスキップされます。
 ///
@@ -56,8 +67,9 @@ pub struct TnsEntry {
 /// assert_eq!(entries[0].service_name.as_deref(), Some("PROD_SVC"));
 /// ```
 pub fn parse_tnsnames(content: &str) -> Vec<TnsEntry> {
-    // 1. 行頭（インデント後の先頭を含む）が `#` のコメント行を空行へ置換し、誤パースを防ぐ
+    // 1. 先頭 BOM を除去し、行頭（インデント後の先頭を含む）が `#` のコメント行を空行へ置換
     let cleaned: String = content
+        .trim_start_matches('\u{FEFF}')
         .lines()
         .map(|line| {
             let trimmed = line.trim_start();
@@ -79,19 +91,25 @@ pub fn parse_tnsnames(content: &str) -> Vec<TnsEntry> {
             break;
         }
 
-        // エイリアス名（`=` または `(` または空白が出現するまで）を読み取る
+        // エイリアス部（`=` または `(` または改行が出現するまで）を読み取る
+        // ※ `ALIAS1, ALIAS2 = (...)` のようにカンマ後にスペースが入る形式も許容する
         let name_start = i;
-        while i < chars.len() && chars[i] != '=' && chars[i] != '(' && !chars[i].is_whitespace() {
+        while i < chars.len()
+            && chars[i] != '='
+            && chars[i] != '('
+            && chars[i] != '\n'
+            && chars[i] != '\r'
+        {
             i += 1;
         }
-        let alias: String = chars[name_start..i].iter().collect();
+        let alias_raw: String = chars[name_start..i].iter().collect();
 
-        // '=' まで空白を読み飛ばす
+        // '=' まで空白・改行を読み飛ばす
         while i < chars.len() && chars[i].is_whitespace() {
             i += 1;
         }
         if i >= chars.len() || chars[i] != '=' {
-            // `ALIAS = (...)` 形式でない行（IFILE 等のディレクティブや破損行）は行末までスキップする
+            // `ALIAS = (...)` 形式でない行（破損行等）は行末までスキップする
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
@@ -103,7 +121,10 @@ pub fn parse_tnsnames(content: &str) -> Vec<TnsEntry> {
             i += 1;
         }
         if i >= chars.len() || chars[i] != '(' {
-            // `=` の後に `(` が続かない場合も破損・未対応形式として次へ進む
+            // `=` の後に `(` が続かない場合（IFILE 等）は行末までスキップして次へ進む
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
             continue;
         }
 
@@ -126,8 +147,15 @@ pub fn parse_tnsnames(content: &str) -> Vec<TnsEntry> {
         }
         let block: String = chars[block_start..i].iter().collect();
 
-        if let Some(entry) = extract_tns_entry(&alias, &block) {
-            entries.push(entry);
+        // カンマ区切りの複数エイリアス（例: `ALIAS1, ALIAS2`）はすべて個別エントリとして登録する
+        for single_alias in alias_raw.split(',') {
+            let trimmed_alias = single_alias.trim();
+            if trimmed_alias.is_empty() {
+                continue;
+            }
+            if let Some(entry) = extract_tns_entry(trimmed_alias, &block) {
+                entries.push(entry);
+            }
         }
     }
 
@@ -138,29 +166,23 @@ pub fn parse_tnsnames(content: &str) -> Vec<TnsEntry> {
 ///
 /// 必須項目である `HOST` または有効なエイリアス名が欠落している場合は `None` を返す。
 fn extract_tns_entry(alias: &str, block: &str) -> Option<TnsEntry> {
-    let re_host = Regex::new(r"(?i)HOST\s*=\s*([^)\s]+)").ok()?;
-    let re_port = Regex::new(r"(?i)PORT\s*=\s*(\d+)").ok()?;
-    let re_svc = Regex::new(r"(?i)SERVICE_NAME\s*=\s*([^)\s]+)").ok()?;
-    let re_sid = Regex::new(r"(?i)SID\s*=\s*([^)\s]+)").ok()?;
-
-    let host = re_host.captures(block)?.get(1)?.as_str().to_string();
+    let host = RE_HOST.captures(block)?.get(1)?.as_str().to_string();
     // PORT が明示されない場合や u16 の範囲外の場合は Oracle 標準ポート 1521 を用いる
-    let port = re_port
+    let port = RE_PORT
         .captures(block)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<u16>().ok())
         .unwrap_or(1521);
-    let service_name = re_svc
+    let service_name = RE_SVC
         .captures(block)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string());
-    let sid = re_sid
+    let sid = RE_SID
         .captures(block)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string());
 
-    // カンマ区切りの複数エイリアス指定 (`A,B`) では先頭要素を採用する
-    let primary_alias = alias.split(',').next()?.trim().to_string();
+    let primary_alias = alias.trim().to_string();
     if primary_alias.is_empty() {
         return None;
     }
@@ -172,6 +194,18 @@ fn extract_tns_entry(alias: &str, block: &str) -> Option<TnsEntry> {
         service_name,
         sid,
     })
+}
+
+/// `tnsnames.ora` ファイルを読み込む（UTF-8 を優先し、非 UTF-8 の場合は Shift-JIS へ自動フォールバック）。
+///
+/// 日本語コメントを含む Windows 環境の Shift-JIS（CP932）や UTF-8 BOM 付きファイルも安全に読み込めます。
+pub fn read_tnsnames_file(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    if let Ok(utf8) = std::str::from_utf8(&bytes) {
+        return Ok(utf8.trim_start_matches('\u{FEFF}').to_string());
+    }
+    let (decoded, _, _) = encoding_rs::SHIFT_JIS.decode(&bytes);
+    Ok(decoded.into_owned())
 }
 
 /// `tnsnames.ora` ファイルの実在パスを所定の優先順位で探索する。
@@ -200,7 +234,8 @@ pub fn find_tnsnames_path(override_dir_or_file: Option<&str>) -> Option<PathBuf>
     let mut candidates = Vec::new();
 
     if let Some(p) = override_dir_or_file.filter(|s| !s.trim().is_empty()) {
-        let path = PathBuf::from(p.trim());
+        let trimmed = p.trim().trim_matches('"');
+        let path = PathBuf::from(trimmed);
         if path.is_file() {
             candidates.push(path);
         } else {
@@ -209,17 +244,27 @@ pub fn find_tnsnames_path(override_dir_or_file: Option<&str>) -> Option<PathBuf>
     }
 
     if let Ok(tns_admin) = std::env::var("TNS_ADMIN") {
-        let path = PathBuf::from(tns_admin);
-        candidates.push(path.join("tnsnames.ora"));
+        let trimmed = tns_admin.trim().trim_matches('"');
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.is_file() {
+                candidates.push(path);
+            } else {
+                candidates.push(path.join("tnsnames.ora"));
+            }
+        }
     }
 
     if let Ok(oracle_home) = std::env::var("ORACLE_HOME") {
-        candidates.push(
-            PathBuf::from(oracle_home)
-                .join("network")
-                .join("admin")
-                .join("tnsnames.ora"),
-        );
+        let trimmed = oracle_home.trim().trim_matches('"');
+        if !trimmed.is_empty() {
+            candidates.push(
+                PathBuf::from(trimmed)
+                    .join("network")
+                    .join("admin")
+                    .join("tnsnames.ora"),
+            );
+        }
     }
 
     candidates.into_iter().find(|p| p.is_file())
@@ -287,17 +332,50 @@ UNCLOSED_DB =
     (CONNECT_DATA = (SID = PARTIAL))
 "#;
         let entries = parse_tnsnames(malformed);
-        // 正常に HOST を含む 2 件（COMMA_ALIAS1 と UNCLOSED_DB）のみ抽出され、ポート不正/省略時は 1521 になる
-        assert_eq!(entries.len(), 2);
+        // 正常に HOST を含む 3 件（COMMA_ALIAS1, COMMA_ALIAS2, UNCLOSED_DB）が抽出され、ポート不正/省略時は 1521 になる
+        assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].alias, "COMMA_ALIAS1");
         assert_eq!(entries[0].host, "10.0.0.9");
         assert_eq!(entries[0].port, 1521);
         assert_eq!(entries[0].service_name.as_deref(), Some("svc_lower"));
 
-        assert_eq!(entries[1].alias, "UNCLOSED_DB");
-        assert_eq!(entries[1].host, "10.0.0.10");
-        assert_eq!(entries[1].port, 1521);
-        assert_eq!(entries[1].sid.as_deref(), Some("PARTIAL"));
+        assert_eq!(entries[1].alias, "COMMA_ALIAS2");
+        assert_eq!(entries[1].host, "10.0.0.9");
+
+        assert_eq!(entries[2].alias, "UNCLOSED_DB");
+        assert_eq!(entries[2].host, "10.0.0.10");
+        assert_eq!(entries[2].port, 1521);
+        assert_eq!(entries[2].sid.as_deref(), Some("PARTIAL"));
+    }
+
+    #[test]
+    fn reads_shift_jis_and_bom_and_spaced_comma_aliases() {
+        let base = std::env::temp_dir().join(format!("ququ_tns_sjis_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let tns_file = base.join("tnsnames.ora");
+
+        // Shift-JIS の日本語コメント＋スペース入りカンマ区切りエイリアス
+        let src = "# 本番データベース定義\r\nPROD1, PROD2.WORLD =\r\n  (DESCRIPTION =\r\n    (ADDRESS = (PROTOCOL = TCP)(HOST = 192.168.1.50)(PORT = 1521))\r\n    (CONNECT_DATA = (SERVICE_NAME = ORCL))\r\n  )\r\n";
+        let (encoded, _, _) = encoding_rs::SHIFT_JIS.encode(src);
+        std::fs::write(&tns_file, encoded.as_ref()).unwrap();
+
+        let content = read_tnsnames_file(&tns_file).unwrap();
+        let entries = parse_tnsnames(&content);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].alias, "PROD1");
+        assert_eq!(entries[1].alias, "PROD2.WORLD");
+        assert_eq!(entries[0].host, "192.168.1.50");
+        assert_eq!(entries[0].service_name.as_deref(), Some("ORCL"));
+
+        // UTF-8 BOM 付きでも先頭エイリアスが壊れないこと
+        let bom_entries = parse_tnsnames(
+            "\u{FEFF}BOMDB = (DESCRIPTION=(ADDRESS=(HOST=127.0.0.1))(CONNECT_DATA=(SID=XE)))",
+        );
+        assert_eq!(bom_entries.len(), 1);
+        assert_eq!(bom_entries[0].alias, "BOMDB");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
