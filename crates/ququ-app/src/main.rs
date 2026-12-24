@@ -437,7 +437,7 @@ impl QuQuApp {
                     }
                 }
                 DbEvent::DdlLoaded { name, ddl } => {
-                    // 取得した DDL を整形してアクティブな SQL エディタへ貼り付ける
+                    // 取得した DDL を整形して新規 SQL タブで開く
                     let trimmed = ddl.trim();
                     let snippet = if trimmed.is_empty() {
                         format!("-- DDL が見つかりません: {name}\n")
@@ -446,9 +446,10 @@ impl QuQuApp {
                     } else {
                         format!("{trimmed};\n")
                     };
-                    self.state.insert_into_active_editor(&snippet);
+                    let title = format!("{name}_ddl.sql");
+                    self.state.add_tab_with_content(title, snippet, true);
                     self.state.status_notice =
-                        Some(format!("{name} の DDL をエディタへ貼り付けました。"));
+                        Some(format!("{name} の DDL を新規タブで開きました。"));
                 }
                 DbEvent::IndexesLoaded {
                     owner: _,

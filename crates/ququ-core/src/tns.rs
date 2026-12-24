@@ -220,6 +220,8 @@ pub fn read_tnsnames_file(path: &Path) -> std::io::Result<String> {
 /// 1. `override_dir_or_file`（ファイルならそのまま、ディレクトリなら配下の `tnsnames.ora`）
 /// 2. 環境変数 `TNS_ADMIN` 配下の `tnsnames.ora`
 /// 3. 環境変数 `ORACLE_HOME/network/admin/tnsnames.ora`
+/// 4. 環境変数 `PATH` に含まれる各ディレクトリ（`<dir>/tnsnames.ora`、`<dir>/network/admin/tnsnames.ora`、`<dir>/../network/admin/tnsnames.ora`）
+/// 5. Windows の定番 Oracle インストール先（`C:\oracle`、`C:\app` 配下）
 ///
 /// # 使用例
 ///
@@ -267,7 +269,66 @@ pub fn find_tnsnames_path(override_dir_or_file: Option<&str>) -> Option<PathBuf>
         }
     }
 
-    candidates.into_iter().find(|p| p.is_file())
+    // 環境変数 PATH に登録されている Oracle Client / Instant Client のフォルダからも自動探索
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            candidates.push(dir.join("tnsnames.ora"));
+            candidates.push(dir.join("network").join("admin").join("tnsnames.ora"));
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("network").join("admin").join("tnsnames.ora"));
+            }
+        }
+    }
+
+    // まずここまでの高優先度候補で実在確認
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(found);
+    }
+
+    // Windows の定番 Oracle インストール先を軽量に探索（最大2階層程度）
+    #[cfg(target_os = "windows")]
+    {
+        for root in [r"C:\oracle", r"C:\app"] {
+            let root_path = Path::new(root);
+            if !root_path.is_dir() {
+                continue;
+            }
+            if let Some(found) = find_tnsnames_shallow(root_path, 3) {
+                return Some(found);
+            }
+        }
+    }
+
+    None
+}
+
+/// 指定ディレクトリ配下を浅く（`max_depth` 階層まで）探索して `tnsnames.ora` を探す。
+#[cfg(target_os = "windows")]
+fn find_tnsnames_shallow(dir: &Path, max_depth: usize) -> Option<PathBuf> {
+    let direct = dir.join("tnsnames.ora");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let net_admin = dir.join("network").join("admin").join("tnsnames.ora");
+    if net_admin.is_file() {
+        return Some(net_admin);
+    }
+    if max_depth == 0 {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && let Some(found) = find_tnsnames_shallow(&path, max_depth - 1)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

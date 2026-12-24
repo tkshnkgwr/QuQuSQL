@@ -1420,41 +1420,81 @@ pub fn render_db_info_dialog(
                                             );
                                             ui.add_space(6.0);
 
-                                            // カテゴリ 0 の先頭にはプロファイル基本情報を表示
+                                            // カテゴリ 0 の先頭にはプロファイル基本情報をカード表示
                                             if selected_cat == 0 {
-                                                egui::Grid::new("db_info_overview_grid")
-                                                    .num_columns(2)
-                                                    .min_col_width(140.0)
-                                                    .spacing([12.0, 5.0])
+                                                egui::Frame::group(ui.style())
+                                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                                    .corner_radius(6.0)
                                                     .show(ui, |ui| {
-                                                        ui.style_mut().wrap_mode =
-                                                            Some(egui::TextWrapMode::Extend);
-                                                        ui.label("接続名:");
-                                                        ui.label(&prof.name);
-                                                        ui.end_row();
-                                                        ui.label("環境:");
-                                                        ui.label(prof.env.badge_text());
-                                                        ui.end_row();
-                                                        ui.label("DBMS:");
-                                                        ui.label(prof.db_type.label());
-                                                        ui.end_row();
-                                                        ui.label("接続先:");
-                                                        ui.label(prof.display_target());
-                                                        ui.end_row();
-                                                        ui.label("ユーザー / スキーマ:");
-                                                        ui.label(if prof.username.is_empty() {
-                                                            "(なし)"
-                                                        } else {
-                                                            &prof.username
-                                                        });
-                                                        ui.end_row();
-                                                        ui.label("セッション状態:");
-                                                        ui.label(if state.read_only_session {
-                                                            "読み取り専用"
-                                                        } else {
-                                                            "更新許可"
-                                                        });
-                                                        ui.end_row();
+                                                        ui.set_min_width(
+                                                            (right_pane_width - 36.0).max(200.0),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new("接続プロファイル")
+                                                                .strong()
+                                                                .size(13.0),
+                                                        );
+                                                        ui.add_space(2.0);
+                                                        ui.separator();
+                                                        ui.add_space(4.0);
+                                                        egui::Grid::new("db_info_overview_grid")
+                                                            .num_columns(2)
+                                                            .min_col_width(130.0)
+                                                            .spacing([16.0, 6.0])
+                                                            .striped(true)
+                                                            .show(ui, |ui| {
+                                                                ui.style_mut().wrap_mode =
+                                                                    Some(egui::TextWrapMode::Extend);
+                                                                let kv = [
+                                                                    ("接続名", prof.name.as_str()),
+                                                                    ("環境", prof.env.badge_text()),
+                                                                    ("DBMS", prof.db_type.label()),
+                                                                ];
+                                                                for (k, v) in kv {
+                                                                    ui.label(
+                                                                        RichText::new(k)
+                                                                            .color(Color32::GRAY)
+                                                                            .small(),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(v).strong(),
+                                                                    );
+                                                                    ui.end_row();
+                                                                }
+                                                                ui.label(
+                                                                    RichText::new("接続先")
+                                                                        .color(Color32::GRAY)
+                                                                        .small(),
+                                                                );
+                                                                ui.label(prof.display_target());
+                                                                ui.end_row();
+                                                                ui.label(
+                                                                    RichText::new(
+                                                                        "ユーザー / スキーマ",
+                                                                    )
+                                                                    .color(Color32::GRAY)
+                                                                    .small(),
+                                                                );
+                                                                ui.label(if prof.username.is_empty()
+                                                                {
+                                                                    "(なし)"
+                                                                } else {
+                                                                    &prof.username
+                                                                });
+                                                                ui.end_row();
+                                                                ui.label(
+                                                                    RichText::new("セッション状態")
+                                                                        .color(Color32::GRAY)
+                                                                        .small(),
+                                                                );
+                                                                ui.label(if state.read_only_session
+                                                                {
+                                                                    "読み取り専用"
+                                                                } else {
+                                                                    "更新許可"
+                                                                });
+                                                                ui.end_row();
+                                                            });
                                                     });
                                                 ui.add_space(10.0);
                                             }
@@ -1477,50 +1517,80 @@ pub fn render_db_info_dialog(
                                                             .color(Color32::GRAY),
                                                     );
                                                 }
+                                                let header_color = if state.config.dark_mode {
+                                                    Color32::from_rgb(150, 195, 255)
+                                                } else {
+                                                    Color32::from_rgb(30, 85, 165)
+                                                };
                                                 for (sec_idx, sec) in matching {
-                                                    ui.label(RichText::new(&sec.title).strong());
-                                                    ui.add_space(2.0);
-                                                    if let Some(err) = &sec.error {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "取得不可（権限不足または未対応）: {err}"
-                                                            ))
-                                                            .small()
-                                                            .color(Color32::from_rgb(210, 120, 60)),
-                                                        );
-                                                    } else if sec.rows.is_empty() {
-                                                        ui.label(
-                                                            RichText::new("(データなし)")
-                                                                .small()
-                                                                .color(Color32::GRAY),
-                                                        );
-                                                    } else {
-                                                        egui::Grid::new((
-                                                            "db_info_sec_grid",
-                                                            sec_idx,
+                                                    egui::Frame::group(ui.style())
+                                                        .inner_margin(egui::Margin::symmetric(
+                                                            10, 8,
                                                         ))
-                                                        .striped(true)
-                                                        .num_columns(sec.columns.len().max(1))
-                                                        .spacing([12.0, 4.0])
+                                                        .corner_radius(6.0)
                                                         .show(ui, |ui| {
-                                                            ui.style_mut().wrap_mode =
-                                                                Some(egui::TextWrapMode::Extend);
-                                                            for col in &sec.columns {
+                                                            ui.set_min_width(
+                                                                (right_pane_width - 36.0)
+                                                                    .max(200.0),
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(&sec.title)
+                                                                    .strong()
+                                                                    .size(13.0),
+                                                            );
+                                                            ui.add_space(2.0);
+                                                            ui.separator();
+                                                            ui.add_space(4.0);
+                                                            if let Some(err) = &sec.error {
                                                                 ui.label(
-                                                                    RichText::new(col)
-                                                                        .strong()
-                                                                        .small(),
+                                                                    RichText::new(format!(
+                                                                        "取得不可（権限不足または未対応）: {err}"
+                                                                    ))
+                                                                    .small()
+                                                                    .color(Color32::from_rgb(
+                                                                        210, 120, 60,
+                                                                    )),
                                                                 );
-                                                            }
-                                                            ui.end_row();
-                                                            for row in &sec.rows {
-                                                                for cell in row {
-                                                                    ui.label(cell);
-                                                                }
-                                                                ui.end_row();
+                                                            } else if sec.rows.is_empty() {
+                                                                ui.label(
+                                                                    RichText::new("(データなし)")
+                                                                        .small()
+                                                                        .color(Color32::GRAY),
+                                                                );
+                                                            } else {
+                                                                egui::Grid::new((
+                                                                    "db_info_sec_grid",
+                                                                    sec_idx,
+                                                                ))
+                                                                .striped(true)
+                                                                .num_columns(
+                                                                    sec.columns.len().max(1),
+                                                                )
+                                                                .min_col_width(80.0)
+                                                                .spacing([18.0, 5.0])
+                                                                .show(ui, |ui| {
+                                                                    ui.style_mut().wrap_mode =
+                                                                        Some(egui::TextWrapMode::Extend);
+                                                                    for col in &sec.columns {
+                                                                        ui.label(
+                                                                            RichText::new(col)
+                                                                                .strong()
+                                                                                .small()
+                                                                                .color(
+                                                                                    header_color,
+                                                                                ),
+                                                                        );
+                                                                    }
+                                                                    ui.end_row();
+                                                                    for row in &sec.rows {
+                                                                        for cell in row {
+                                                                            ui.label(cell);
+                                                                        }
+                                                                        ui.end_row();
+                                                                    }
+                                                                });
                                                             }
                                                         });
-                                                    }
                                                     ui.add_space(10.0);
                                                 }
                                             }

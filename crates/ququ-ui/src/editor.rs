@@ -295,9 +295,14 @@ pub fn render_editor_pane(ui: &mut Ui, ctx: EditorPaneContext<'_>, actions: &mut
                             );
                         });
 
-                    // SQL シンタックスハイライト＋現在行・対応括弧・不可視文字・矩形選択ハイライト用 Layouter
+                    // SQL シンタックスハイライト＋現在行・対応括弧・不可視文字・矩形選択・検索ヒットハイライト用 Layouter
                     let theme_clone = theme.clone();
                     let font_clone = font_id.clone();
+                    let search_matches = if find_replace.open && !find_replace.query.is_empty() {
+                        find_all_matches(&tab.text, find_replace)
+                    } else {
+                        Vec::new()
+                    };
                     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                         let mut job = build_highlight_job(
                             text.as_str(),
@@ -306,6 +311,7 @@ pub fn render_editor_pane(ui: &mut Ui, ctx: EditorPaneContext<'_>, actions: &mut
                             cursor_byte,
                             show_invis,
                             rect_sel,
+                            &search_matches,
                         );
                         job.wrap.max_width = wrap_width;
                         ui.fonts_mut(|f| f.layout_job(job))
@@ -419,6 +425,15 @@ pub fn render_editor_pane(ui: &mut Ui, ctx: EditorPaneContext<'_>, actions: &mut
 fn render_find_replace_bar(ui: &mut Ui, tab: &mut SqlTab, state: &mut FindReplaceState) {
     let matches = find_all_matches(&tab.text, state);
     let match_count = matches.len();
+    let regex_err = if state.use_regex && !state.query.is_empty() {
+        RegexBuilder::new(&state.query)
+            .case_insensitive(!state.case_sensitive)
+            .build()
+            .err()
+            .map(|e| e.to_string())
+    } else {
+        None
+    };
 
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(6, 4))
@@ -431,20 +446,41 @@ fn render_find_replace_bar(ui: &mut Ui, tab: &mut SqlTab, state: &mut FindReplac
                         .hint_text("検索文字列..."),
                 );
 
-                let enter_next = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                // Ctrl+F などで開かれた直後に検索入力欄へ確実にフォーカスを移動する
+                if state.focus_query_pending {
+                    state.focus_query_pending = false;
+                    resp.request_focus();
+                }
+                if resp.changed() {
+                    state.last_match_idx = None;
+                }
 
-                if ui.button("▲ 前へ").clicked() {
+                let (enter_pressed, shift_held) =
+                    ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
+                let enter_nav = enter_pressed && (resp.has_focus() || resp.lost_focus());
+
+                if ui.button("▲ 前へ").clicked() || (enter_nav && shift_held) {
                     jump_to_match(tab, state, &matches, false);
                 }
-                if ui.button("▼ 次へ").clicked() || enter_next {
+                if ui.button("▼ 次へ").clicked() || (enter_nav && !shift_held) {
                     jump_to_match(tab, state, &matches, true);
                 }
 
-                ui.checkbox(&mut state.case_sensitive, "大小区別");
-                ui.checkbox(&mut state.use_regex, "正規表現");
+                if ui.checkbox(&mut state.case_sensitive, "大小区別").changed() {
+                    state.last_match_idx = None;
+                }
+                if ui.checkbox(&mut state.use_regex, "正規表現").changed() {
+                    state.last_match_idx = None;
+                }
                 ui.checkbox(&mut state.show_replace, "置換");
 
-                if !state.query.is_empty() {
+                if let Some(err) = regex_err {
+                    ui.label(
+                        RichText::new(format!("正規表現エラー: {err}"))
+                            .small()
+                            .color(Color32::from_rgb(220, 70, 70)),
+                    );
+                } else if !state.query.is_empty() {
                     ui.label(RichText::new(format!("{match_count} 件")).small().color(
                         if match_count == 0 {
                             Color32::from_rgb(200, 60, 60)
@@ -549,7 +585,7 @@ fn find_matching_paren_pair(text: &str, cursor_byte: usize) -> Option<(usize, us
 
 /// `ququ_sql::tokenize` の結果をもとに色付き `LayoutJob` を生成する。
 ///
-/// 現在行ハイライト、対応括弧ハイライト、空白/タブ/全角スペース可視化、および矩形選択範囲ハイライトを統合描画する。
+/// 現在行ハイライト、対応括弧ハイライト、空白/タブ/全角スペース可視化、矩形選択範囲ハイライト、および検索ヒットハイライトを統合描画する。
 fn build_highlight_job(
     text: &str,
     theme: &AppTheme,
@@ -557,6 +593,7 @@ fn build_highlight_job(
     cursor_byte: usize,
     show_invisibles: bool,
     rect_sel: Option<RectSelection>,
+    search_matches: &[(usize, usize)],
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let tokens = tokenize(text);
@@ -589,6 +626,11 @@ fn build_highlight_job(
     } else {
         Color32::from_rgba_unmultiplied(60, 140, 240, 75)
     };
+    let search_bg = if theme.dark_mode {
+        Color32::from_rgba_unmultiplied(240, 180, 40, 110)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 220, 80, 165)
+    };
 
     let mut line_no = 1usize;
     let mut col_no = 1usize;
@@ -612,7 +654,11 @@ fn build_highlight_job(
         let touches_cur_line = tok.range.end > cur_line_start && tok.range.start <= cur_line_end;
         let touches_paren =
             paren_pair.is_some_and(|(a, b)| tok.range.contains(&a) || tok.range.contains(&b));
+        let touches_search = search_matches
+            .iter()
+            .any(|&(s, e)| tok.range.end > s && tok.range.start < e);
         let needs_per_char = touches_paren
+            || touches_search
             || rect_sel.is_some()
             || (show_invisibles && matches!(tok.kind, TokenKind::Whitespace));
 
@@ -651,11 +697,16 @@ fn build_highlight_job(
                 line_no >= l0 && line_no <= l1 && col_no >= c0 && col_no <= c1
             });
             let is_paren = paren_pair.is_some_and(|(a, b)| abs_idx == a || abs_idx == b);
+            let in_search = search_matches
+                .iter()
+                .any(|&(s, e)| abs_idx >= s && abs_idx < e);
             let is_invis = show_invisibles && matches!(ch, ' ' | '\t' | '\u{3000}');
             let in_cur_line = abs_idx >= cur_line_start && abs_idx <= cur_line_end && ch != '\n';
 
             let bg = if is_paren {
                 paren_bg
+            } else if in_search {
+                search_bg
             } else if in_rect {
                 rect_bg
             } else if is_invis {
@@ -727,25 +778,31 @@ fn jump_to_match(
     forward: bool,
 ) {
     if matches.is_empty() {
+        state.last_match_idx = None;
         state.status_msg = "一致なし".to_string();
         return;
     }
-    let cur = tab.cursor_byte_offset;
-    let target = if forward {
-        matches
-            .iter()
-            .find(|(s, _)| *s > cur)
-            .or_else(|| matches.first())
+    let next_idx = if let Some(idx) = state.last_match_idx.filter(|&i| i < matches.len()) {
+        if forward {
+            (idx + 1) % matches.len()
+        } else {
+            (idx + matches.len() - 1) % matches.len()
+        }
     } else {
-        matches
-            .iter()
-            .rfind(|(_, e)| *e < cur)
-            .or_else(|| matches.last())
+        let cur = tab.cursor_byte_offset;
+        if forward {
+            matches.iter().position(|(s, _)| *s >= cur).unwrap_or(0)
+        } else {
+            matches
+                .iter()
+                .rposition(|(_, e)| *e <= cur)
+                .unwrap_or(matches.len() - 1)
+        }
     };
-    if let Some(&(s, e)) = target {
-        state.pending_select_range = Some((s, e));
-        state.status_msg.clear();
-    }
+    let (s, e) = matches[next_idx];
+    state.last_match_idx = Some(next_idx);
+    state.pending_select_range = Some((s, e));
+    state.status_msg = format!("{} / {}", next_idx + 1, matches.len());
 }
 
 /// 現在選択中（または次の）マッチ箇所を 1 件だけ置換し、次の候補へ進む。

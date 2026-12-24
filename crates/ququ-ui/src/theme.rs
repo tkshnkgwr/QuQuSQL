@@ -144,6 +144,12 @@ impl AppTheme {
         } else {
             Some(Color32::from_rgb(24, 24, 24))
         };
+        // アプリ全体のタブ表示（selectable_label / selectable_value 等）の角丸をなくす
+        visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
+        visuals.widgets.hovered.corner_radius = egui::CornerRadius::ZERO;
+        visuals.widgets.active.corner_radius = egui::CornerRadius::ZERO;
+        visuals.widgets.open.corner_radius = egui::CornerRadius::ZERO;
         ctx.set_visuals(visuals);
     }
 }

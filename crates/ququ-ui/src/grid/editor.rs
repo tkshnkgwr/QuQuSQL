@@ -958,10 +958,12 @@ fn render_editor_toolbar(
                 auto_fit_editor_columns(ge, display_rows, &state.config.date_format)
             });
 
-            if ui
-                .selectable_label(state.grid_view.transposed_mode, "📋 単票ビュー")
-                .on_hover_text("1 レコードを縦 1 列で閲覧する転置表示モードを切り替えます")
-                .clicked()
+            if super::readonly::icon_button_form_view(
+                ui,
+                state.grid_view.transposed_mode,
+                "単票ビュー：1 レコードを縦 1 列で閲覧する転置表示モードを切り替えます",
+            )
+            .clicked()
             {
                 state.grid_view.transposed_mode = !state.grid_view.transposed_mode;
                 if let Some((r, _)) = flags.selected_cell {
@@ -969,8 +971,7 @@ fn render_editor_toolbar(
                 }
             }
 
-            if ui
-                .selectable_label(state.grid_view.search_open, "🔍 検索(F3)")
+            if super::readonly::icon_button_search(ui, state.grid_view.search_open, "検索 (F3)")
                 .clicked()
             {
                 state.grid_view.search_open = !state.grid_view.search_open;

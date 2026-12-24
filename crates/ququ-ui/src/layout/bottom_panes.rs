@@ -283,7 +283,26 @@ pub(super) fn render_history_pane(
                             });
                         });
                         let preview = entry.sql.lines().take(3).collect::<Vec<_>>().join(" ");
-                        ui.label(RichText::new(preview).monospace().small());
+                        if needle.is_empty() {
+                            ui.label(RichText::new(preview).monospace().small());
+                        } else {
+                            let job = build_history_highlight_job(
+                                &preview,
+                                &needle,
+                                ui.style()
+                                    .text_styles
+                                    .get(&egui::TextStyle::Small)
+                                    .cloned()
+                                    .unwrap_or_else(|| egui::FontId::monospace(12.0)),
+                                ui.visuals().text_color(),
+                                if theme.dark_mode {
+                                    egui::Color32::from_rgba_unmultiplied(240, 180, 40, 120)
+                                } else {
+                                    egui::Color32::from_rgba_unmultiplied(255, 220, 80, 175)
+                                },
+                            );
+                            ui.label(job);
+                        }
                     });
                 ui.separator();
             }
@@ -301,6 +320,58 @@ pub(super) fn render_history_pane(
         ui.ctx().copy_text(sql);
         state.status_notice = Some("履歴の SQL をコピーしました。".to_string());
     }
+}
+
+/// 実行履歴のプレビュー文字列内で検索語（大文字・小文字無視）に一致する箇所をハイライトした `LayoutJob` を生成する。
+fn build_history_highlight_job(
+    text: &str,
+    needle_lower: &str,
+    font_id: egui::FontId,
+    fg: egui::Color32,
+    hl_bg: egui::Color32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        if let Some(pos) = lower.find(needle_lower) {
+            if pos > 0 {
+                job.append(
+                    &rest[..pos],
+                    0.0,
+                    egui::TextFormat {
+                        font_id: font_id.clone(),
+                        color: fg,
+                        ..Default::default()
+                    },
+                );
+            }
+            let end = (pos + needle_lower.len()).min(rest.len());
+            job.append(
+                &rest[pos..end],
+                0.0,
+                egui::TextFormat {
+                    font_id: font_id.clone(),
+                    color: fg,
+                    background: hl_bg,
+                    ..Default::default()
+                },
+            );
+            rest = &rest[end..];
+        } else {
+            job.append(
+                rest,
+                0.0,
+                egui::TextFormat {
+                    font_id,
+                    color: fg,
+                    ..Default::default()
+                },
+            );
+            break;
+        }
+    }
+    job
 }
 
 /// 左下ペイン：SQL ライブラリタブ（`%APPDATA%\QuQuSQL\sql_lib\` ツリー表示）を描画する。
@@ -430,12 +501,10 @@ pub(super) fn render_db_grep_pane(
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             trigger_search = true;
         }
-        if ui
-            .add_enabled(
-                connected && !state.busy && !state.db_grep_keyword.trim().is_empty(),
-                egui::Button::new("🔍 検索"),
-            )
-            .clicked()
+        if crate::grid::icon_button_search(ui, false, "横断検索を実行").clicked()
+            && connected
+            && !state.busy
+            && !state.db_grep_keyword.trim().is_empty()
         {
             trigger_search = true;
         }
@@ -467,7 +536,7 @@ pub(super) fn render_db_grep_pane(
 
     if state.db_grep_hits.is_empty() {
         ui.label(
-            RichText::new("検索キーワードを入力して「🔍 検索」を押すと、ソース・テーブル・カラム・コメントを横断検索します。")
+            RichText::new("検索キーワードを入力して「検索」アイコンを押すと、ソース・テーブル・カラム・コメントを横断検索します。")
                 .small()
                 .color(theme.null_fg),
         );

@@ -118,6 +118,10 @@ pub struct FindReplaceState {
     pub status_msg: String,
     /// ジャンプ時にエディタへ反映待ちの選択範囲（バイトオフセット）
     pub pending_select_range: Option<(usize, usize)>,
+    /// 検索入力欄へフォーカスを移動する予約フラグ（Ctrl+F 押下時など）
+    pub focus_query_pending: bool,
+    /// 直前にジャンプしたマッチのインデックス（前へ／次へで連続移動するため）
+    pub last_match_idx: Option<usize>,
 }
 
 /// エディタの矩形選択範囲（1 始まりの行・文字桁）。
@@ -832,6 +836,8 @@ pub struct UiState {
     pub show_version_dialog: bool,
     /// データベース情報ダイアログの表示状態。
     pub show_db_info_dialog: bool,
+    /// SQL ライブラリポップアップダイアログの表示状態。
+    pub show_sql_lib_dialog: bool,
     /// 接続中データベースから取得済みの詳細情報スナップショット。
     pub db_info_snapshot: Option<ququ_core::DbInfoSnapshot>,
     /// データベース詳細情報の取得中フラグ。
@@ -945,6 +951,7 @@ impl UiState {
             settings_dialog: SettingsDialogState::default(),
             show_version_dialog: false,
             show_db_info_dialog: false,
+            show_sql_lib_dialog: false,
             db_info_snapshot: None,
             db_info_loading: false,
             confirm_modal: None,

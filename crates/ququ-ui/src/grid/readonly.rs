@@ -634,17 +634,20 @@ fn render_readonly_toolbar(
         };
         ui.label(RichText::new(count_text).strong());
 
-        // 単一テーブル SELECT 結果なら直接「編集モードで開く」導線を表示する
+        // 単一テーブル SELECT 結果なら直接「編集モードで開く」導線（線画鉛筆アイコンボタン）を表示する
         if let Some(src_sql) = rs.source_sql.as_deref()
             && let Some(target) = extract_single_table_select(src_sql)
             && ctx.has_profile
-            && ui
-                .add_enabled(!ctx.busy, egui::Button::new("✏ 編集モードで開く"))
-                .on_hover_text(format!(
-                    "テーブル「{}」を直接編集グリッド (OSqlGrid) で開きます",
+            && icon_button_pencil(
+                ui,
+                false,
+                !ctx.busy,
+                &format!(
+                    "編集モードで開く：テーブル「{}」を直接編集グリッド (OSqlGrid) で開きます",
                     target.table
-                ))
-                .clicked()
+                ),
+            )
+            .clicked()
         {
             let owner = target
                 .owner
@@ -683,10 +686,12 @@ fn render_readonly_toolbar(
                 auto_fit_readonly_columns(rs, ctx.date_format)
             });
 
-            if ui
-                .selectable_label(view.transposed_mode, "📋 単票ビュー")
-                .on_hover_text("1 レコードを縦 1 列で閲覧する転置表示モードを切り替えます")
-                .clicked()
+            if icon_button_form_view(
+                ui,
+                view.transposed_mode,
+                "単票ビュー：1 レコードを縦 1 列で閲覧する転置表示モードを切り替えます",
+            )
+            .clicked()
             {
                 view.transposed_mode = !view.transposed_mode;
                 if let Some((r, _)) = selected_cell {
@@ -694,14 +699,119 @@ fn render_readonly_toolbar(
                 }
             }
 
-            if ui
-                .selectable_label(view.search_open, "🔍 検索(F3)")
-                .clicked()
-            {
+            if icon_button_search(ui, view.search_open, "検索 (F3)").clicked() {
                 view.search_open = !view.search_open;
             }
         });
     });
+}
+
+/// 結果グリッド用：線画の鉛筆（編集モードで開く）アイコンボタンを描画する。
+fn icon_button_pencil(ui: &mut Ui, selected: bool, enabled: bool, tooltip: &str) -> egui::Response {
+    let size = egui::Vec2::splat(24.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let stroke_color = if !enabled {
+        ui.visuals().weak_text_color()
+    } else if selected {
+        ui.visuals().selection.stroke.color
+    } else if resp.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    if selected {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+    } else if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let c = rect.center();
+    let s = egui::Stroke::new(1.5, stroke_color);
+    // 鉛筆本体（斜めの四角形＋ペン先）
+    let tip = egui::pos2(c.x - 5.5, c.y + 5.5);
+    let p1 = egui::pos2(c.x - 3.5, c.y + 1.5);
+    let p2 = egui::pos2(c.x + 2.5, c.y - 4.5);
+    let p3 = egui::pos2(c.x + 4.5, c.y - 2.5);
+    let p4 = egui::pos2(c.x - 1.5, c.y + 3.5);
+    ui.painter().line_segment([tip, p1], s);
+    ui.painter().line_segment([p1, p2], s);
+    ui.painter().line_segment([p2, p3], s);
+    ui.painter().line_segment([p3, p4], s);
+    ui.painter().line_segment([p4, tip], s);
+    resp.on_hover_text(tooltip)
+}
+
+/// 結果グリッド用：線画の単票ビュー（縦リスト）アイコンボタンを描画する。
+pub(super) fn icon_button_form_view(ui: &mut Ui, selected: bool, tooltip: &str) -> egui::Response {
+    let size = egui::Vec2::splat(24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let stroke_color = if selected {
+        ui.visuals().selection.stroke.color
+    } else if resp.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    if selected {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let c = rect.center();
+    let s = egui::Stroke::new(1.4, stroke_color);
+    let box_rect = egui::Rect::from_center_size(c, egui::Vec2::new(12.0, 14.0));
+    ui.painter()
+        .rect_stroke(box_rect, 2.0, s, egui::StrokeKind::Inside);
+    for dy in [-3.0, 0.5, 4.0] {
+        ui.painter().line_segment(
+            [
+                egui::pos2(c.x - 3.5, c.y + dy),
+                egui::pos2(c.x + 3.5, c.y + dy),
+            ],
+            s,
+        );
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// 結果グリッド用：線画の虫眼鏡（検索）アイコンボタンを描画する。
+pub(crate) fn icon_button_search(ui: &mut Ui, selected: bool, tooltip: &str) -> egui::Response {
+    let size = egui::Vec2::splat(24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let stroke_color = if selected {
+        ui.visuals().selection.stroke.color
+    } else if resp.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    if selected {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let c = rect.center();
+    let s = egui::Stroke::new(1.5, stroke_color);
+    let lens_center = egui::pos2(c.x - 1.5, c.y - 1.5);
+    ui.painter().circle_stroke(lens_center, 4.5, s);
+    ui.painter().line_segment(
+        [
+            egui::pos2(c.x + 1.8, c.y + 1.8),
+            egui::pos2(c.x + 5.8, c.y + 5.8),
+        ],
+        s,
+    );
+    resp.on_hover_text(tooltip)
 }
 
 /// 読み取り専用結果グリッドの「エクスポート」ドロップダウンメニューを描画する。

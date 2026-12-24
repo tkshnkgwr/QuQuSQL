@@ -199,6 +199,12 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
                     request_explain_plan(state, &mut actions);
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("SQL ライブラリ").clicked() {
+                    state.show_sql_lib_dialog = true;
+                    actions.push(AppAction::RefreshSqlLib);
+                    ui.close();
+                }
             });
 
             ui.menu_button("接続(C)", |ui| {
@@ -410,6 +416,28 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
                 },
             ) {
                 request_explain_plan(state, &mut actions);
+            }
+
+            // SQL ライブラリ（開いた本／スニペット集の線画アイコン）
+            if toolbar_icon_button(ui, "SQL ライブラリ", true, |painter, p, stroke| {
+                // 左ページ
+                painter.line_segment([p(0.0, -0.58), p(-0.72, -0.70)], stroke);
+                painter.line_segment([p(-0.72, -0.70), p(-0.72, 0.56)], stroke);
+                painter.line_segment([p(-0.72, 0.56), p(0.0, 0.68)], stroke);
+                // 右ページ
+                painter.line_segment([p(0.0, -0.58), p(0.72, -0.70)], stroke);
+                painter.line_segment([p(0.72, -0.70), p(0.72, 0.56)], stroke);
+                painter.line_segment([p(0.72, 0.56), p(0.0, 0.68)], stroke);
+                // 背表紙
+                painter.line_segment([p(0.0, -0.58), p(0.0, 0.68)], stroke);
+                // ページ内の罫線
+                painter.line_segment([p(-0.52, -0.25), p(-0.18, -0.19)], stroke);
+                painter.line_segment([p(-0.52, 0.12), p(-0.18, 0.18)], stroke);
+                painter.line_segment([p(0.18, -0.19), p(0.52, -0.25)], stroke);
+                painter.line_segment([p(0.18, 0.18), p(0.52, 0.12)], stroke);
+            }) {
+                state.show_sql_lib_dialog = true;
+                actions.push(AppAction::RefreshSqlLib);
             }
 
             ui.separator();
@@ -757,6 +785,19 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
     render_confirm_modal(ctx, state, &mut actions);
     render_version_dialog(ctx, state);
     render_db_info_dialog(ctx, state, &mut actions);
+    if state.show_sql_lib_dialog {
+        let mut open = state.show_sql_lib_dialog;
+        egui::Window::new("SQL ライブラリ")
+            .id(egui::Id::unique("ququ_sql_lib_popup"))
+            .open(&mut open)
+            .default_size([520.0, 420.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                render_sql_lib_pane(ui, state, &theme, &mut actions);
+            });
+        state.show_sql_lib_dialog = open;
+    }
 
     actions
 }
@@ -1083,10 +1124,12 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<
     if find_pressed {
         state.find_replace.open = true;
         state.find_replace.show_replace = false;
+        state.find_replace.focus_query_pending = true;
     }
     if replace_pressed {
         state.find_replace.open = true;
         state.find_replace.show_replace = true;
+        state.find_replace.focus_query_pending = true;
     }
     if new_tab {
         state.add_new_tab();

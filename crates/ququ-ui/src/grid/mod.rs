@@ -11,6 +11,7 @@ mod readonly;
 mod transform;
 
 pub use lob_modal::format_hex_dump;
+pub(crate) use readonly::icon_button_search;
 
 use crate::state::{AppAction, GridViewState, UiState};
 use crate::theme::AppTheme;
