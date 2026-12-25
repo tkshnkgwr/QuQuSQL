@@ -360,8 +360,8 @@ pub struct SettingsDialogState {
 }
 
 /// UI 層から `ququ-app`（DB ワーカー連携層）へ発行するアクション。
-// `Connect` は接続時のみ生成され、公開バリアント形状を維持するため large_enum_variant を許容する。
 #[derive(Debug)]
+// `Connect` は接続時のみ生成され、公開バリアント形状を維持するため large_enum_variant を許容する。
 #[allow(clippy::large_enum_variant)]
 pub enum AppAction {
     /// 指定プロファイルへ接続

@@ -112,9 +112,9 @@ Switches between the following sub-tabs (with future extensibility to display Lo
     - Insert Name to Editor
     - Insert SELECT Statement
     - **Insert SELECT Statement (All Columns)** (inserts formatted `SELECT` expanding all columns of the table)
-    - **Get DDL** (retrieves `CREATE` DDL for the object and pastes it into the editor)
+    - **Get DDL** (retrieves `CREATE` DDL for the object and opens it in a new SQL tab)
     - Copy Object Name
-    - (Planned Phase 2–3) Open in Grid / Export Table Specification...
+    - Open in Grid / Export Table Specification...
 - **Help Menu & About Dialog**:
   - `Help(H)` → `About...` displays the version dialog (dynamically reading the version number from `CARGO_PKG_VERSION`, never hardcoded in source).
 
@@ -169,8 +169,6 @@ Displays fixed segments from left to right:
 | Show Parameter Hints                          | `Ctrl + Shift + Space`                  | Function arguments popup                            |
 | Format SQL                                    | `Ctrl + Shift + F`                      |                                                     |
 | Find / Replace                                | `Ctrl + F` / `Ctrl + H`                 | Shared across editor and grid                       |
-| Commit / Rollback                             | `Ctrl + Shift + C` / `Ctrl + Shift + R` | Uses `Shift` modifier to prevent accidents          |
-| Toggle Object Browser                         | `F8`                                    | Useful when maximizing workspace area               |
-| Set Grid Cell to `NULL`                       | `Ctrl + Delete`                         | In edit mode                                        |
-| Open Data Editor Dialog                       | `F2` / `Shift + Enter`                  | For long text / CLOB editing                        |
+| Set Grid Cell to `NULL`                       | `Delete`                                | In edit mode                                        |
+| Start Inline Cell Edit                        | `F2`                                    | Dedicated dialog for long text / CLOB               |
 | Duplicate Selected Row (Grid)                 | `Ctrl + D`                              | Convenient for creating test data                   |

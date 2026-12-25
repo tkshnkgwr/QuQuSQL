@@ -8,6 +8,28 @@
 
 ---
 
+## [0.1.4-beta] - 2026-12-25
+
+### Fixed
+- **Clippy エラー修正 (`ququ-ui`)**:
+  - `render_sql_lib_pane` 呼び出し時の不要な参照 `&theme` を `theme` に修正し、GitHub Actions CI の `clippy::needless-borrow` エラーを解消。
+- **プロジェクト全体検査に伴う改善 (`ququ-core`, `ququ-db`, `ququ-ui`, `ququ-app`, `.github`)**:
+  - `Cargo.toml` の `rust-version` を依存クレート実 MSRV に合わせて `1.95` へ更新。
+  - `DbWorker::drop` でのキャンセル送信追加、`build_stored_zip` の名前長スライス整合、`build_history_highlight_job` の空文字ガード追加、未使用 `request_commit` 削除、GitHub Releases 自動ビルドワークフロー（`release.yml`）追加。
+
+---
+
+## [0.1.3-beta] - 2026-12-24
+
+### Added
+- **UI/UX 改善・検索ハイライト拡充 (`ququ-core`, `ququ-ui`)**:
+  - `tnsnames.ora` の自動探索範囲を拡張。
+  - データベース情報ダイアログをカード風レイアウト＆カラーヘッダへ刷新。
+  - オブジェクトブラウザの「DDL を取得」を新規 SQL タブ表示へ変更。
+  - SQL エディタ検索ハイライト＆正規表現エラー表示、実行履歴の検索ハイライト、SQL ライブラリのポップアップ表示、結果/編集/DB Grep の線画アイコン化、タブ角丸廃止を実施。
+
+---
+
 ## [0.1.2-beta] - 2026-12-23
 
 ### Added

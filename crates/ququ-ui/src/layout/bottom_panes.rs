@@ -331,6 +331,18 @@ fn build_history_highlight_job(
     hl_bg: egui::Color32,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
+    if needle_lower.is_empty() {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id,
+                color: fg,
+                ..Default::default()
+            },
+        );
+        return job;
+    }
     let mut rest = text;
     while !rest.is_empty() {
         let lower = rest.to_ascii_lowercase();

@@ -14,7 +14,7 @@ default-members = ["crates/ququ-app"]
 [workspace.package]
 version = "0.1.4-beta"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 authors = ["QuQuSQL developers"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/tkshnkgwr/QuQuSQL"

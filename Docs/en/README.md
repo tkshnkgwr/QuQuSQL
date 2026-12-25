@@ -22,11 +22,11 @@ It unifies the snappy SQL development experience of **OSqlEdit** and the Excel-l
 | [DEVELOPMENT.md](./DEVELOPMENT.md) | **Developer Guide**                     | Environment setup, build/run commands, hybrid optimization profile, crate boundaries & coding conventions                          |
 | [TESTING.md](./TESTING.md)         | **Testing Strategy & Plan**             | Per-crate unit & integration tests, live Oracle integration tests, startup time, memory, and 100k-row scroll verification criteria |
 | [SECURITY.md](./SECURITY.md)       | **Security & Safeguard Policy**         | Memory safety, zero-password-storage policy, SQL injection countermeasures, production guards & manual commit control              |
-| [TODO.md](./TODO.md)               | **Task Management & Completed Archive** | `v0.1.1-beta` milestone, minor polish candidates, future backlog, and Phase 1–4 & Phase 5-0 completed archive                      |
+| [TODO.md](./TODO.md)               | **Task Management & Completed Archive** | `v0.1.4-beta` milestone, minor polish candidates, future backlog, and Phase 1–4 & Phase 5-0 completed archive                      |
 | [CHANGELOG.md](./CHANGELOG.md)     | **Changelog**                           | Version and change history following Keep a Changelog / SemVer                                                                     |
 
 > [!NOTE]
-> Currently at **`v0.1.1-beta`**, **Phase 1–4 and Phase 5-0 (Multi-DBMS Common Foundation) are complete**. For the upcoming expansion (PostgreSQL / MySQL / SQL Server driver crates), see [MULTI_DBMS_ROADMAP.md](./MULTI_DBMS_ROADMAP.md). End-user and release documentation such as `USER_GUIDE.md`, `MANUAL_TEST_GUIDE.md`, and `RELEASE.md` will be added incrementally toward the general release.
+> Currently at **`v0.1.4-beta`**, **Phase 1–4 and Phase 5-0 (Multi-DBMS Common Foundation) are complete**. For the upcoming expansion (PostgreSQL / MySQL / SQL Server driver crates), see [MULTI_DBMS_ROADMAP.md](./MULTI_DBMS_ROADMAP.md). End-user and release documentation such as `USER_GUIDE.md`, `MANUAL_TEST_GUIDE.md`, and `RELEASE.md` will be added incrementally toward the general release.
 
 ---
 

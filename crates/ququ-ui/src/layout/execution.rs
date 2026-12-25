@@ -476,38 +476,3 @@ pub(super) fn request_execute_script_statements(
         stop_on_error: true,
     });
 }
-
-/// ツールバーやメニューからのコミット押下時に確認ガードを通す。
-#[allow(dead_code)]
-pub(super) fn request_commit(state: &mut UiState, actions: &mut Vec<AppAction>) {
-    let is_prod = state.is_production();
-    let confirm_commit = state
-        .active_profile
-        .as_ref()
-        .is_some_and(|p| p.confirm_on_commit);
-
-    if is_prod || confirm_commit {
-        state.confirm_modal = Some(ConfirmModal {
-            title: "コミットの確認".to_string(),
-            message: if is_prod {
-                format!(
-                    "⚠ 本番環境です。未コミットの変更（{}件）を本当にコミットしますか？",
-                    state.uncommitted_count
-                )
-            } else {
-                format!(
-                    "未コミットの変更（{}件）をコミットしますか？",
-                    state.uncommitted_count
-                )
-            },
-            sql_preview: Some("COMMIT;".to_string()),
-            is_danger: is_prod,
-            confirm_label: "コミットを実行".to_string(),
-            action: ConfirmAction::ProductionCommit {
-                uncommitted_count: state.uncommitted_count,
-            },
-        });
-    } else {
-        actions.push(AppAction::Commit);
-    }
-}

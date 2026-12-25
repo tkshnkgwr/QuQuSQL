@@ -8,7 +8,7 @@ This document describes local development environment setup, build and run comma
 
 ### Prerequisites
 - **OS**: Windows 10 / 11 (x86_64)
-- **Rust Toolchain**: Rust 1.85 or later (latest stable recommended)
+- **Rust Toolchain**: Rust 1.95 or later (latest stable recommended)
 - **Git**: Version control
 - **Oracle Instant Client**: **Not required** (uses the pure Rust driver `oracle-rs`, with no external DLL dependencies)
 

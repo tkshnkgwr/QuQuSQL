@@ -8,6 +8,28 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [0.1.4-beta] - 2026-12-25
+
+### Fixed
+- **Clippy Fix (`ququ-ui`)**:
+  - Removed the redundant borrow `&theme` when calling `render_sql_lib_pane`, resolving the `clippy::needless-borrow` failure in GitHub Actions CI.
+- **Project-Wide Inspection Improvements (`ququ-core`, `ququ-db`, `ququ-ui`, `ququ-app`, `.github`)**:
+  - Updated `rust-version` in `Cargo.toml` to `1.95` to match the actual dependency MSRV.
+  - Added cancellation in `DbWorker::drop`, clamped ZIP entry name slicing in `build_stored_zip`, added an empty-needle guard in `build_history_highlight_job`, removed dead `request_commit`, and added `.github/workflows/release.yml` for automated Windows release packaging.
+
+---
+
+## [0.1.3-beta] - 2026-12-24
+
+### Added
+- **UI/UX Refinements & Search Highlighting (`ququ-core`, `ququ-ui`)**:
+  - Expanded automatic `tnsnames.ora` discovery paths.
+  - Refreshed the Database Info dialog with a card-based layout and colored headers.
+  - Changed object browser "Get DDL" to open the DDL in a new SQL tab.
+  - Added SQL editor search highlighting with regex error display, execution history search highlighting, SQL library popup view, line-art icons for result/edit/DB Grep, and square tabs.
+
+---
+
 ## [0.1.2-beta] - 2026-12-23
 
 ### Added

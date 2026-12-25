@@ -411,6 +411,7 @@ impl DbWorker {
 
 impl Drop for DbWorker {
     fn drop(&mut self) {
+        self.cancel();
         let _ = self.cmd_tx.send(DbCommand::Shutdown);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();

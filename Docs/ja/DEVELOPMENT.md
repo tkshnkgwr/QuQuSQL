@@ -8,7 +8,7 @@
 
 ### 前提条件
 - **OS**: Windows 10 / 11 (x86_64)
-- **Rust ツールチェーン**: Rust 1.85 以上（最新 stable 推奨）
+- **Rust ツールチェーン**: Rust 1.95 以上（最新 stable 推奨）
 - **Git**: バージョン管理
 - **Oracle Instant Client**: **不要**（Pure Rust ドライバ `oracle-rs` を採用しているため外部 DLL 依存なし）
 

@@ -2,7 +2,7 @@
 
 現在の実装状況と仕様書（[SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)）をコードベースと照合し、**残りの細かなブラッシュアップ候補・将来バックログ**と**完了済み項目**を整理しています。
 
-> **現在の到達点 (`v0.1.2-beta`)**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズに加え、**Phase 5-0（マルチ DBMS 共通基盤整備）** が完了済みです！
+> **現在の到達点 (`v0.1.4-beta`)**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズに加え、**Phase 5-0（マルチ DBMS 共通基盤整備）** が完了済みです！
 
 ---
 
@@ -36,6 +36,10 @@
 ---
 
 ## 3. 完了済みアーカイブ
+
+### 品質・CI 改善・UI ブラッシュアップ（v0.1.3-beta 〜 v0.1.4-beta 完了）
+- [x] **Clippy 修正・プロジェクト検査対応 (`v0.1.4-beta`)**: `clippy::needless-borrow` 修正、`rust-version = "1.95"` 同期、`DbWorker::drop` キャンセル送信、`build_stored_zip` / `build_history_highlight_job` 境界ガード、デッドコード整理、`release.yml` 追加。
+- [x] **検索ハイライト・UI ブラッシュアップ (`v0.1.3-beta`)**: `tnsnames.ora` 自動探索拡張、DB 情報ダイアログ刷新、DDL の新規 SQL タブ表示、エディタ/履歴検索ハイライト、SQL ライブラリポップアップ、線画アイコン統一。
 
 ### UI 刷新・DB 情報・操作性改善（v0.1.2-beta 完了）
 - [x] **選択行の連続実行対応 (`ququ-sql`, `ququ-ui`)**: 選択範囲に `;` 区切りの複数 SQL 文（`INSERT` 連続実行等）が含まれる場合、`▶ 実行 (F5)` から自動で連続実行（エラー時停止・タブ全体 `!bind` マージ）へ委譲。

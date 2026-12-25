@@ -57,7 +57,7 @@ impl DbSessionFactory for UnifiedDbFactory {
             // PostgreSQL / MySQL / SQL Server は設計定義のみ先行しており、将来フェーズでドライバを追加予定
             DbType::Postgres | DbType::Mysql | DbType::Mssql => {
                 anyhow::bail!(
-                    "{} 接続ドライバは将来のフェーズで実装予定です（Docs/MULTI_DBMS_ROADMAP.md 参照）",
+                    "{} 接続ドライバは将来のフェーズで実装予定です（Docs/ja/MULTI_DBMS_ROADMAP.md 参照）",
                     profile.db_type.label()
                 )
             }

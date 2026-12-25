@@ -711,6 +711,7 @@ fn build_stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         let offset = out.len() as u32;
         let name_bytes = name.as_bytes();
         let name_len = u16::try_from(name_bytes.len()).unwrap_or(u16::MAX);
+        let name_bytes = &name_bytes[..name_len as usize];
         let crc = crc32(data);
         let size = data.len() as u32;
 

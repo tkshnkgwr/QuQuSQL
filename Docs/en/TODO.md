@@ -2,7 +2,7 @@
 
 This document cross-checks the current implementation against the specifications ([SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)) and organizes **remaining minor polish items / future backlog** alongside **completed items**.
 
-> **Current Milestone (`v0.1.2-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
+> **Current Milestone (`v0.1.4-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
 
 ---
 
@@ -36,6 +36,10 @@ Minor improvement items remaining from cross-checking against the specifications
 ---
 
 ## 3. Completed Archive
+
+### Quality, CI & UI Polish (Completed in v0.1.3-beta – v0.1.4-beta)
+- [x] **Clippy Fix & Project Inspection Improvements (`v0.1.4-beta`)**: Fixed `clippy::needless-borrow`, synced `rust-version = "1.95"`, added cancel on `DbWorker::drop`, hardened `build_stored_zip` / `build_history_highlight_job` bounds, removed dead code, and added `release.yml`.
+- [x] **Search Highlighting & UI Polish (`v0.1.3-beta`)**: Expanded `tnsnames.ora` discovery, refreshed DB Info dialog, opened DDL in a new SQL tab, added editor/history search highlighting, SQL library popup, and line-art icons.
 
 ### UI Refresh, DB Info Dialog & Usability Improvements (Completed in v0.1.2-beta)
 - [x] **Sequential Execution of Selected Lines (`ququ-sql`, `ququ-ui`)**: When the editor selection contains multiple semicolon-delimited SQL statements (e.g., consecutive `INSERT` statements), `Run (F5)` automatically delegates to sequential script execution (stop on error, merging tab-wide `!bind` directives).
