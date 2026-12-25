@@ -510,6 +510,10 @@ pub struct AppConfig {
     pub collapse_production_connections: bool,
     /// SQL 実行ログを日別ファイルへ自動追記保存するか
     pub auto_save_log: bool,
+    /// 起動時にバックグラウンドで最新バージョンの自動確認を行うか
+    pub auto_check_updates: bool,
+    /// プレリリース版（alpha / beta / rc）も更新対象に含めるか
+    pub include_prerelease_updates: bool,
     /// ショートカットキー割り当て設定（`[keymap]`）
     pub keymap: KeymapConfig,
 }
@@ -528,6 +532,8 @@ impl Default for AppConfig {
             confirm_where_less_dml: true,
             collapse_production_connections: true,
             auto_save_log: false,
+            auto_check_updates: true,
+            include_prerelease_updates: true,
             keymap: KeymapConfig::default(),
         }
     }
@@ -808,6 +814,16 @@ impl StoragePaths {
     /// 自動ログ保存用ディレクトリ（`%LOCALAPPDATA%\QuQuSQL\logs`）のパスを返す。
     pub fn log_dir(&self) -> PathBuf {
         self.cache_dir.join("logs")
+    }
+
+    /// 自動更新の照会キャッシュディレクトリ（`%LOCALAPPDATA%\QuQuSQL\update_cache`）のパスを返す。
+    pub fn update_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("update_cache")
+    }
+
+    /// 自動更新処理ログファイル（`%LOCALAPPDATA%\QuQuSQL\logs\update.log`）のパスを返す。
+    pub fn update_log_file(&self) -> PathBuf {
+        self.log_dir().join("update.log")
     }
 
     /// 実行ログを日別ファイル（`ququsql_YYYYMMDD.log`）へ追記する。
@@ -1114,7 +1130,19 @@ username = "devuser"
 
         let cfg = AppConfig::default();
         paths.save_config(&cfg).unwrap();
-        assert_eq!(paths.load_config().default_fetch_limit, 1000);
+        let loaded = paths.load_config();
+        assert_eq!(loaded.default_fetch_limit, 1000);
+        assert!(loaded.auto_check_updates);
+        assert!(loaded.include_prerelease_updates);
+
+        // 旧フォーマット（自動更新フィールド欠落）からの後方互換デシリアライズ確認
+        let legacy: AppConfig = toml::from_str("dark_mode = true\n").unwrap();
+        assert!(legacy.dark_mode);
+        assert!(legacy.auto_check_updates);
+        assert!(legacy.include_prerelease_updates);
+
+        assert!(paths.update_cache_dir().ends_with("update_cache"));
+        assert!(paths.update_log_file().ends_with("update.log"));
 
         let sample_path = paths.save_sample_theme().unwrap();
         assert!(sample_path.is_file());

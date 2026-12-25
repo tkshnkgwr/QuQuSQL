@@ -120,6 +120,9 @@ fn execute_confirmed_action(
                 allow_write: !state.read_only_session,
             });
         }
+        ConfirmAction::RestartAfterUpdate => {
+            actions.push(AppAction::RestartAfterUpdate);
+        }
     }
 }
 
@@ -181,5 +184,37 @@ pub fn open_exit_confirm(state: &mut UiState) {
         action: ConfirmAction::ExitWithUncommitted {
             uncommitted_count: state.uncommitted_count,
         },
+    });
+}
+
+/// 未コミット変更または未保存 SQL タブがある状態で、自動更新後の再起動確認モーダルを開く。
+pub fn open_restart_after_update_confirm(state: &mut UiState) {
+    let dirty_tabs = state.dirty_tab_titles();
+    let has_uncommitted = state.uncommitted_count > 0;
+    let has_dirty_tabs = !dirty_tabs.is_empty();
+
+    let mut lines = Vec::new();
+    if has_uncommitted {
+        lines.push(format!(
+            "・未コミットの DB 変更が {} 件あります（再起動するとロールバックされます）。",
+            state.uncommitted_count
+        ));
+    }
+    if has_dirty_tabs {
+        lines.push(format!(
+            "・未保存の SQL タブが {} 件あります: {}",
+            dirty_tabs.len(),
+            dirty_tabs.join(", ")
+        ));
+    }
+    lines.push("このまま保存・コミットせずに再起動して最新版を適用しますか？".to_string());
+
+    state.confirm_modal = Some(ConfirmModal {
+        title: "アップデート適用に伴う再起動確認".to_string(),
+        message: lines.join("\n"),
+        sql_preview: None,
+        is_danger: state.is_production() || has_uncommitted,
+        confirm_label: "破棄して再起動".to_string(),
+        action: ConfirmAction::RestartAfterUpdate,
     });
 }

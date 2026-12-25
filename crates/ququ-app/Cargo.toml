@@ -25,3 +25,4 @@ anyhow.workspace = true
 chrono.workspace = true
 rfd.workspace = true
 rusqlite.workspace = true
+common_lib.workspace = true

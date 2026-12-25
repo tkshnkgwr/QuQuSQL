@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+---
+
+## [0.1.5-beta] - 2026-12-25
+
+### Added
+- **自動更新機能 (`common_lib`, `ququ-core`, `ququ-ui`, `ququ-app`, `.github`)**:
+  - 共有クレート `common_lib`（`v0.6.0`, `features = ["auto_update", "egui"]`）を導入し、GitHub Releases 照会・SHA-256 検証付きバックグラウンドダウンロード・Windows インプレース置換（脱皮スワップ）・`update.log` 出力に対応。
+  - メニューバー右端にピル型の更新通知バッジ、`ヘルプ(H) → アップデートを確認...`、バージョン情報ダイアログの「更新を確認」ボタン、設定画面の `5. アップデート` カテゴリ（自動確認・プレリリース対象設定・今すぐ確認）を追加。
+  - 未保存 SQL タブまたは未コミット変更がある状態での再起動時に安全確認モーダルを表示。
+  - `.github/workflows/release.yml` の配布アーカイブ名を `windows-x86_64` に統一し、`.sha256` チェックサム添付に対応。
+
 ### Changed
 - **構造リファクタリング (`ququ-ui`, `ququ-db`)**:
   - `crates/ququ-ui/src/dialogs.rs`（1,821 行）を機能別 5 サブモジュール（`mod.rs`, `login.rs`, `confirm.rs`, `settings.rs`, `db_info.rs`）へ分割。

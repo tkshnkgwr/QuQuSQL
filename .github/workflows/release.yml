@@ -1,45 +1,172 @@
-name: Release
+name: Release (Windows x86_64 Portable)
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "リリース対象のタグ名（例: v0.1.4-beta）"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  build-windows:
-    name: Build Windows Release
+  verify:
+    name: Verify (fmt / clippy / test / doc)
     runs-on: windows-latest
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust toolchain
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verify
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy lint check
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --all-targets
+
+      - name: Run workspace doctests
+        run: cargo test --workspace --doc
+
+      - name: Check Rustdoc (zero warnings)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps --document-private-items
+
+  build-release:
+    name: Build Windows x86_64 Portable
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Rust cache
+      - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Determine release version & prerelease flag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          $ver = $tag.TrimStart("v")
+          $isPre = if ($ver -match "-") { "true" } else { "false" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Release Tag: $tag (Version: $ver, Prerelease: $isPre)"
+
+      - name: Verify tag matches workspace version
+        shell: pwsh
+        run: |
+          $tagVer = "${{ steps.meta.outputs.version }}"
+          $cargoToml = Get-Content -Raw "Cargo.toml"
+          if ($cargoToml -match '(?ms)\[workspace\.package\][^\[]*?version\s*=\s*"([^"]+)"') {
+            $workspaceVer = $Matches[1]
+          } else {
+            Write-Error "Failed to parse [workspace.package].version from Cargo.toml"
+            exit 1
+          }
+          Write-Host "Tag version      : $tagVer"
+          Write-Host "Workspace version: $workspaceVer"
+          if ($tagVer -ne $workspaceVer) {
+            Write-Error "Release tag version ($tagVer) does not match Cargo.toml [workspace.package].version ($workspaceVer)."
+            exit 1
+          }
 
       - name: Build release binary
         run: cargo build --release -p ququ-app
 
-      - name: Package release archive
+      - name: Package portable zip & SHA-256 checksum
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          $dist = "QuQuSQL-$tag-windows-x64"
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item "target/release/QuQuSQL.exe" -Destination $dist
-          Copy-Item "LICENSE" -Destination $dist
-          Copy-Item "README.md" -Destination $dist
-          Copy-Item "README_JA.md" -Destination $dist
-          Compress-Archive -Path "$dist/*" -DestinationPath "$dist.zip" -Force
+          $ver = "${{ steps.meta.outputs.version }}"
+          $zipName = "QuQuSQL-$ver-windows-x86_64.zip"
+          $shaName = "$zipName.sha256"
+          $stageDir = Join-Path $env:RUNNER_TEMP "ququsql-stage"
+          $distDir = Join-Path $PWD "dist"
 
-      - name: Create GitHub Release
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          if (Test-Path $distDir) { Remove-Item -Recurse -Force $distDir }
+          New-Item -ItemType Directory -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Path $distDir | Out-Null
+
+          # 実行バイナリ（common_lib::auto_update のインプレース更新対象）
+          Copy-Item "target/release/QuQuSQL.exe" -Destination $stageDir
+
+          # ドキュメント・ライセンス同梱
+          Copy-Item "README.md" -Destination $stageDir
+          Copy-Item "README_JA.md" -Destination $stageDir
+          Copy-Item "LICENSE" -Destination $stageDir
+
+          $zipPath = Join-Path $distDir $zipName
+          Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = Join-Path $distDir $shaName
+          "$hash  $zipName" | Out-File -FilePath $shaPath -Encoding ascii -NoNewline
+
+          Write-Host "Packaged: $zipPath"
+          Write-Host "SHA-256 : $hash"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [verify, build-release]
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: dist
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: QuQuSQL-${{ github.ref_name }}-windows-x64.zip
+          tag_name: ${{ needs.build-release.outputs.tag }}
+          name: "QuQuSQL ${{ needs.build-release.outputs.tag }}"
+          prerelease: ${{ needs.build-release.outputs.prerelease }}
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
+          files: |
+            dist/*.zip
+            dist/*.sha256

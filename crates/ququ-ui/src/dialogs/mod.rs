@@ -5,18 +5,25 @@ mod db_info;
 mod login;
 mod settings;
 
-pub use confirm::{open_disconnect_confirm, open_exit_confirm, render_confirm_modal};
+pub use confirm::{
+    open_disconnect_confirm, open_exit_confirm, open_restart_after_update_confirm,
+    render_confirm_modal,
+};
 pub use db_info::render_db_info_dialog;
 pub use login::render_login_dialog;
 pub use settings::{open_settings_dialog, render_settings_dialog};
 
-use crate::state::UiState;
+use crate::state::{AppAction, UiState};
 use egui::{Align, Color32, RichText};
 
 /// ヘルプメニューから開くバージョン情報ダイアログを描画する。
 ///
 /// バージョン番号はソースにハードコーディングせず、`Cargo.toml` 由来の `state.app_version` を表示する。
-pub fn render_version_dialog(ctx: &egui::Context, state: &mut UiState) {
+pub fn render_version_dialog(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    actions: &mut Vec<AppAction>,
+) {
     if !state.show_version_dialog {
         return;
     }
@@ -62,6 +69,10 @@ pub fn render_version_dialog(ctx: &egui::Context, state: &mut UiState) {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("閉じる").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))
                 {
+                    state.show_version_dialog = false;
+                }
+                if ui.button("更新を確認").clicked() {
+                    actions.push(AppAction::CheckForUpdates);
                     state.show_version_dialog = false;
                 }
             });

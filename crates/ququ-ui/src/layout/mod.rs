@@ -18,9 +18,9 @@ use tabs::{open_sql_file, render_sql_tab_bar, save_active_tab};
 
 use crate::browser::{render_object_detail_pane, render_object_list_pane};
 use crate::dialogs::{
-    BindSubmitResult, open_disconnect_confirm, open_settings_dialog, render_bind_dialog,
-    render_confirm_modal, render_db_info_dialog, render_login_dialog, render_settings_dialog,
-    render_version_dialog,
+    BindSubmitResult, open_disconnect_confirm, open_restart_after_update_confirm,
+    open_settings_dialog, render_bind_dialog, render_confirm_modal, render_db_info_dialog,
+    render_login_dialog, render_settings_dialog, render_version_dialog,
 };
 use crate::editor::{
     EditorPaneContext, format_active_sql, indent_selection, refresh_completion_items,
@@ -29,12 +29,18 @@ use crate::editor::{
 use crate::grid::render_result_grid;
 use crate::state::{AppAction, BottomTab, UiState};
 use crate::theme::{AppTheme, env_color, profile_accent_color};
+use common_lib::auto_update::egui_ui::{EguiAutoUpdater, TitlebarUpdateAction, UpdateBadgeColors};
 use egui::{Align, Color32, Key, Modifiers, RichText, Sense, Ui};
 use ququ_core::{LineEnding, TextEncoding};
 use ququ_sql::parameter_hint_at_cursor;
 
 /// メイン UI 全体を描画し、発生したユーザーアクション一覧を返す。
-pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) -> Vec<AppAction> {
+pub fn render_main_ui(
+    ui: &mut egui::Ui,
+    state: &mut UiState,
+    theme: &AppTheme,
+    updater: &EguiAutoUpdater,
+) -> Vec<AppAction> {
     let ctx = &ui.ctx().clone();
     let mut actions = Vec::new();
 
@@ -237,9 +243,36 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
             });
 
             ui.menu_button("ヘルプ(H)", |ui| {
+                if ui.button("アップデートを確認...").clicked() {
+                    actions.push(AppAction::CheckForUpdates);
+                    ui.close();
+                }
                 if ui.button("バージョン情報...").clicked() {
                     state.show_version_dialog = true;
                     ui.close();
+                }
+            });
+
+            // メニューバー右端：自動更新ピル型バッジ
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let badge_colors = if theme.dark_mode {
+                    UpdateBadgeColors::default()
+                } else {
+                    UpdateBadgeColors {
+                        accent: Color32::from_rgb(37, 99, 235),
+                        pill_bg: Color32::from_rgba_unmultiplied(241, 245, 249, 230),
+                        border: Color32::from_rgba_unmultiplied(100, 116, 139, 110),
+                        text_muted: Color32::from_rgb(71, 85, 105),
+                    }
+                };
+                if updater.render_titlebar_badge(ui, ctx, badge_colors)
+                    == TitlebarUpdateAction::RestartRequested
+                {
+                    if state.has_unsaved_work() {
+                        open_restart_after_update_confirm(state);
+                    } else {
+                        actions.push(AppAction::RestartAfterUpdate);
+                    }
                 }
             });
         });
@@ -783,7 +816,7 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
         }
     }
     render_confirm_modal(ctx, state, &mut actions);
-    render_version_dialog(ctx, state);
+    render_version_dialog(ctx, state, &mut actions);
     render_db_info_dialog(ctx, state, &mut actions);
     if state.show_sql_lib_dialog {
         let mut open = state.show_sql_lib_dialog;

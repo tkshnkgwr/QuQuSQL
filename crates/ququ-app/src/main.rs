@@ -12,9 +12,11 @@
 #![warn(missing_docs)]
 
 use anyhow::Result;
+use common_lib::auto_update::egui_ui::{EguiAutoUpdater, UpdateUiState};
+use common_lib::auto_update::{UpdateConfig, default_platform_asset_filter, restart_process};
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 use ququ_core::{
-    ConnectCredentials, ConnectionProfile, DbType, QueryHistoryEntry, QueryOutcome,
+    AppConfig, ConnectCredentials, ConnectionProfile, DbType, QueryHistoryEntry, QueryOutcome,
     SpecExportFormat, StoragePaths, export_table_specs_csv, export_table_specs_html,
     export_table_specs_markdown, export_table_specs_xlsx, profile::ConnectionsFile,
     scan_sql_lib_dir,
@@ -82,6 +84,29 @@ struct QuQuApp {
     script_running: bool,
     /// 起動直後のモニタ解像度ベース画面外ガードを 1 回だけ適用済みか
     position_guard_checked: bool,
+    /// `common_lib` ベースのバックグラウンド自動更新コントローラ
+    updater: EguiAutoUpdater,
+}
+
+/// 現在の設定と保存先パスから `common_lib::auto_update` 用の [`UpdateConfig`] を構築する。
+fn build_update_config(config: &AppConfig, storage: Option<&StoragePaths>) -> UpdateConfig {
+    let mut cfg = UpdateConfig::new(
+        "tkshnkgwr",
+        "QuQuSQL",
+        env!("CARGO_PKG_VERSION"),
+        "QuQuSQL.exe",
+    )
+    .with_asset_filter(default_platform_asset_filter())
+    .with_include_prerelease(config.include_prerelease_updates)
+    .with_require_checksum(true);
+
+    if let Some(st) = storage {
+        let _ = fs::create_dir_all(st.log_dir());
+        cfg = cfg
+            .with_cache_dir(st.update_cache_dir())
+            .with_log_path(st.update_log_file());
+    }
+    cfg
 }
 
 impl QuQuApp {
@@ -123,6 +148,12 @@ impl QuQuApp {
         });
         let worker = DbWorker::spawn(Arc::new(UnifiedDbFactory), repaint_cb);
 
+        let updater = EguiAutoUpdater::new(build_update_config(&config, storage.as_ref()));
+        updater.cleanup_old_binaries_on_startup();
+        if config.auto_check_updates {
+            updater.check_in_background(cc.egui_ctx.clone(), false);
+        }
+
         let mut state = UiState::new(config, window_state, connections.connections, storage);
         if let Some(st) = &state.storage {
             state.query_history = load_query_history_from_sqlite(&st.query_history_db());
@@ -134,6 +165,7 @@ impl QuQuApp {
             last_theme_key,
             script_running: false,
             position_guard_checked: false,
+            updater,
         }
     }
 
@@ -753,6 +785,15 @@ impl QuQuApp {
                     if let Some(storage) = &self.state.storage {
                         let _ = storage.save_config(&self.state.config);
                     }
+                    if !matches!(
+                        self.updater.ui_state(),
+                        UpdateUiState::Installing { .. } | UpdateUiState::ReadyToRestart { .. }
+                    ) {
+                        self.updater = EguiAutoUpdater::new(build_update_config(
+                            &self.state.config,
+                            self.state.storage.as_ref(),
+                        ));
+                    }
                 }
                 AppAction::SaveFilterHistory => {
                     if let Some(storage) = &self.state.storage {
@@ -837,6 +878,17 @@ impl QuQuApp {
                             }
                         }
                     }
+                }
+                AppAction::CheckForUpdates => {
+                    self.updater.check_in_background(ctx.clone(), true);
+                }
+                AppAction::RestartAfterUpdate => {
+                    if let Some(storage) = &self.state.storage {
+                        let _ = storage.save_window_state(&self.state.window_state);
+                        let _ = storage.save_config(&self.state.config);
+                        let _ = storage.save_filter_history(&self.state.filter_history);
+                    }
+                    restart_process();
                 }
                 AppAction::ConfirmExitClose => {
                     self.state.allow_force_exit = true;
@@ -937,7 +989,7 @@ impl eframe::App for QuQuApp {
             self.state.config.dark_mode,
             self.state.custom_theme.as_ref(),
         );
-        let actions = render_main_ui(ui, &mut self.state, &theme);
+        let actions = render_main_ui(ui, &mut self.state, &theme, &self.updater);
         if !actions.is_empty() {
             self.dispatch_actions(ctx, actions);
         }

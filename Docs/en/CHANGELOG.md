@@ -6,6 +6,17 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+---
+
+## [0.1.5-beta] - 2026-12-25
+
+### Added
+- **Auto-Update Feature (`common_lib`, `ququ-core`, `ququ-ui`, `ququ-app`, `.github`)**:
+  - Integrated shared crate `common_lib` (`v0.6.0`, `features = ["auto_update", "egui"]`) for GitHub Releases checks, SHA-256 verified background downloads, Windows in-place binary swapping, and `update.log` output.
+  - Added a pill-shaped update badge on the right side of the menu bar, `Help(H) → Check for Updates...`, a "Check for Updates" button in the About dialog, and a `5. Updates` category in Settings (auto-check toggle, prerelease channel toggle, and manual check button).
+  - Added a safety confirmation modal when restarting to apply an update with unsaved SQL tabs or uncommitted changes.
+  - Updated `.github/workflows/release.yml` to publish `windows-x86_64` release archives alongside `.sha256` checksum files.
+
 ### Changed
 - **Structural Refactoring (`ququ-ui`, `ququ-db`)**:
   - Split `crates/ququ-ui/src/dialogs.rs` (1,821 lines) into 5 feature-based submodules (`mod.rs`, `login.rs`, `confirm.rs`, `settings.rs`, `db_info.rs`).

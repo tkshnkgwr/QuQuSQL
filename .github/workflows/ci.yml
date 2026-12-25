@@ -1,49 +1,46 @@
-name: CI
+name: CI (Windows x86_64)
 
 on:
   push:
-    paths-ignore:
-      - '**.md'
-      - 'Docs/**'
-      - '.agents/**'
-      - 'scripts/**'
+    branches:
+      - main
   pull_request:
-    paths-ignore:
-      - '**.md'
-      - 'Docs/**'
-      - '.agents/**'
-      - 'scripts/**'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: Format, Clippy, Doc & Test
+  check-windows:
+    name: Format, Clippy, Test & Rustdoc
     runs-on: windows-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy, rustfmt
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Format check
+        run: cargo fmt --check
 
-      - name: Run Clippy
+      - name: Clippy lint check
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build documentation
+      - name: Run workspace tests
+        run: cargo test --workspace --all-targets
+
+      - name: Run workspace doctests
+        run: cargo test --workspace --doc
+
+      - name: Check Rustdoc (zero warnings)
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps --document-private-items
-
-      - name: Run unit & integration tests
-        run: cargo test --workspace --all-targets
-
-      - name: Run doc tests
-        run: cargo test --workspace --doc

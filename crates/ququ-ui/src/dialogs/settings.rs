@@ -44,6 +44,7 @@ pub fn render_settings_dialog(
         "2. クエリ・接続",
         "3. 安全ガード",
         "4. キーマップ",
+        "5. アップデート",
     ];
 
     const LEFT_PANE_W: f32 = 160.0;
@@ -400,7 +401,7 @@ pub fn render_settings_dialog(
                                                     "SQL 実行ログを日別ファイルへ自動追記保存する (%LOCALAPPDATA%\\QuQuSQL\\logs)",
                                                 );
                                             }
-                                            _ => {
+                                            3 => {
                                                 ui.heading("キーマップ ([keymap])");
                                                 ui.add_space(4.0);
                                                 ui.label(
@@ -447,6 +448,34 @@ pub fn render_settings_dialog(
                                                             ui.end_row();
                                                         }
                                                     });
+                                            }
+                                            _ => {
+                                                ui.heading("アップデート");
+                                                ui.add_space(6.0);
+                                                ui.checkbox(
+                                                    &mut state.config.auto_check_updates,
+                                                    "起動時に最新バージョンを自動確認する",
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.checkbox(
+                                                    &mut state.config.include_prerelease_updates,
+                                                    "プレリリース版（alpha / beta / rc）も更新対象に含める",
+                                                );
+                                                ui.add_space(10.0);
+                                                if ui.button("今すぐ更新を確認").clicked() {
+                                                    actions.push(AppAction::CheckForUpdates);
+                                                }
+                                                ui.add_space(10.0);
+                                                if let Some(storage) = &state.storage {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "更新ログ: {}",
+                                                            storage.update_log_file().display()
+                                                        ))
+                                                        .small()
+                                                        .color(Color32::GRAY),
+                                                    );
+                                                }
                                             }
                                         });
                                     });

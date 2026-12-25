@@ -2,7 +2,7 @@
 
 This document cross-checks the current implementation against the specifications ([SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)) and organizes **remaining minor polish items / future backlog** alongside **completed items**.
 
-> **Current Milestone (`v0.1.4-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
+> **Current Milestone (`v0.1.5-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
 
 ---
 
@@ -10,9 +10,6 @@ This document cross-checks the current implementation against the specifications
 
 Minor improvement items remaining from cross-checking against the specifications after completing all primary phases:
 
-- [ ] **Implement Auto-Update Feature (Porting `vivivi`'s `moult-update` Architecture) (`ququ-app`, `ququ-ui`)**
-  - Introduce self-updating based on `vivivi`'s `moult-update` engine (v1.4.0–v1.5.0), supporting GitHub Releases version checks, download, and safe in-place binary replacement while running
-  - Include OS-native TLS certificate verification (`platform-verifier`), Windows system proxy support, and `update.log` output with 256 KiB single-generation rotation
 - [ ] **OSqlGrid Copy/Paste & Row Operation Refinements (`ququ-ui`)**
   - Copy 1 cell → batch paste into multiple selected cells
   - "Insert Above" / "Insert Below" relative to the current row
@@ -37,9 +34,10 @@ Minor improvement items remaining from cross-checking against the specifications
 
 ## 3. Completed Archive
 
-### Quality, CI & UI Polish (Completed in v0.1.3-beta – v0.1.4-beta)
+### Quality, CI, Auto-Update & UI Polish (Completed in v0.1.3-beta – v0.1.5-beta)
+- [x] **Auto-Update Feature (`v0.1.5-beta`)**: Integrated `common_lib v0.6.0` (`auto_update`, `egui`) with GitHub Releases checks, SHA-256 verified self-swap, menu bar update badge, Settings/Help entry points, and `vivivi`-aligned CI/Release workflows.
+- [x] **Incremental File Splitting (`v0.1.5-beta`)**: Split `ququ-ui/src/dialogs.rs` (5 submodules) and `ququ-db/src/worker.rs` (4 submodules).
 - [x] **Clippy Fix & Project Inspection Improvements (`v0.1.4-beta`)**: Fixed `clippy::needless-borrow`, synced `rust-version = "1.95"`, added cancel on `DbWorker::drop`, hardened `build_stored_zip` / `build_history_highlight_job` bounds, removed dead code, and added `release.yml`.
-- [x] **Incremental File Splitting (`Unreleased`)**: Split `ququ-ui/src/dialogs.rs` (5 submodules) and `ququ-db/src/worker.rs` (4 submodules).
 - [x] **Search Highlighting & UI Polish (`v0.1.3-beta`)**: Expanded `tnsnames.ora` discovery, refreshed DB Info dialog, opened DDL in a new SQL tab, added editor/history search highlighting, SQL library popup, and line-art icons.
 
 ### UI Refresh, DB Info Dialog & Usability Improvements (Completed in v0.1.2-beta)

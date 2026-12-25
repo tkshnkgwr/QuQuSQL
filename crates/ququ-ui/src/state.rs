@@ -287,6 +287,8 @@ pub enum ConfirmAction {
         /// 適用予定のパラメータ化 DML 群
         dmls: Vec<ququ_core::ParameterizedDml>,
     },
+    /// 自動更新の適用完了後、未保存・未コミット状態でのアプリ再起動確認
+    RestartAfterUpdate,
 }
 
 /// 誤操作防止のための確認モーダル表示状態。
@@ -511,6 +513,10 @@ pub enum AppAction {
     ReloadThemes,
     /// サンプル外部テーマ（`themes/nord_sample.toml`）を生成する
     GenerateSampleTheme,
+    /// 手動での最新バージョン確認を要求する
+    CheckForUpdates,
+    /// バイナリ置換完了後のアプリ再起動を要求する
+    RestartAfterUpdate,
     /// 未コミット確認後の強制終了実行
     ConfirmExitClose,
 }
