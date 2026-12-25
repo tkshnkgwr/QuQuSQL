@@ -39,6 +39,7 @@
 
 ### 品質・CI 改善・UI ブラッシュアップ（v0.1.3-beta 〜 v0.1.4-beta 完了）
 - [x] **Clippy 修正・プロジェクト検査対応 (`v0.1.4-beta`)**: `clippy::needless-borrow` 修正、`rust-version = "1.95"` 同期、`DbWorker::drop` キャンセル送信、`build_stored_zip` / `build_history_highlight_job` 境界ガード、デッドコード整理、`release.yml` 追加。
+- [x] **肥大ファイル段階分割（`Unreleased`）**: `ququ-ui/src/dialogs.rs`（5 サブモジュール化）および `ququ-db/src/worker.rs`（4 サブモジュール化）。
 - [x] **検索ハイライト・UI ブラッシュアップ (`v0.1.3-beta`)**: `tnsnames.ora` 自動探索拡張、DB 情報ダイアログ刷新、DDL の新規 SQL タブ表示、エディタ/履歴検索ハイライト、SQL ライブラリポップアップ、線画アイコン統一。
 
 ### UI 刷新・DB 情報・操作性改善（v0.1.2-beta 完了）

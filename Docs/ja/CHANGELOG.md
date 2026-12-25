@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### Changed
+- **構造リファクタリング (`ququ-ui`, `ququ-db`)**:
+  - `crates/ququ-ui/src/dialogs.rs`（1,821 行）を機能別 5 サブモジュール（`mod.rs`, `login.rs`, `confirm.rs`, `settings.rs`, `db_info.rs`）へ分割。
+  - `crates/ququ-db/src/worker.rs`（2,006 行）を責務別 4 サブモジュール（`mod.rs`, `messages.rs`, `db_info.rs`, `tests.rs`）へ分割。
+
 ---
 
 ## [0.1.4-beta] - 2026-12-25

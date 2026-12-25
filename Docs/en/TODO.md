@@ -39,6 +39,7 @@ Minor improvement items remaining from cross-checking against the specifications
 
 ### Quality, CI & UI Polish (Completed in v0.1.3-beta – v0.1.4-beta)
 - [x] **Clippy Fix & Project Inspection Improvements (`v0.1.4-beta`)**: Fixed `clippy::needless-borrow`, synced `rust-version = "1.95"`, added cancel on `DbWorker::drop`, hardened `build_stored_zip` / `build_history_highlight_job` bounds, removed dead code, and added `release.yml`.
+- [x] **Incremental File Splitting (`Unreleased`)**: Split `ququ-ui/src/dialogs.rs` (5 submodules) and `ququ-db/src/worker.rs` (4 submodules).
 - [x] **Search Highlighting & UI Polish (`v0.1.3-beta`)**: Expanded `tnsnames.ora` discovery, refreshed DB Info dialog, opened DDL in a new SQL tab, added editor/history search highlighting, SQL library popup, and line-art icons.
 
 ### UI Refresh, DB Info Dialog & Usability Improvements (Completed in v0.1.2-beta)

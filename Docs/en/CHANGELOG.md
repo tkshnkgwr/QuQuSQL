@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Changed
+- **Structural Refactoring (`ququ-ui`, `ququ-db`)**:
+  - Split `crates/ququ-ui/src/dialogs.rs` (1,821 lines) into 5 feature-based submodules (`mod.rs`, `login.rs`, `confirm.rs`, `settings.rs`, `db_info.rs`).
+  - Split `crates/ququ-db/src/worker.rs` (2,006 lines) into 4 responsibility-based submodules (`mod.rs`, `messages.rs`, `db_info.rs`, `tests.rs`).
+
 ---
 
 ## [0.1.4-beta] - 2026-12-25
