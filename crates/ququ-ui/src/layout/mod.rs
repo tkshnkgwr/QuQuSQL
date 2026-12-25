@@ -794,7 +794,7 @@ pub fn render_main_ui(ui: &mut egui::Ui, state: &mut UiState, theme: &AppTheme) 
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| {
-                render_sql_lib_pane(ui, state, &theme, &mut actions);
+                render_sql_lib_pane(ui, state, theme, &mut actions);
             });
         state.show_sql_lib_dialog = open;
     }
