@@ -19,7 +19,10 @@ Configuration files (candidates for backup/sync) and cache files (auto-generated
 %LOCALAPPDATA%\QuQuSQL\cache\
 ├── window_state.json          # Window position, size, maximized flag & pane split ratios
 ├── query_history.sqlite       # SQL execution history & filter clause history (lightweight local DB)
-└── filter_history.json        # Filter input history for Object List & Object Details
+├── filter_history.json        # Filter input history for Object List & Object Details
+├── update_cache\              # GitHub Releases API cache for auto-updates
+└── logs\
+    └── update.log             # Auto-update log file (256 KiB rotation)
 ```
 
 ---
@@ -41,6 +44,8 @@ tns_admin_path = ""                     # Manual path to tnsnames.ora (falls bac
 confirm_where_less_dml = true           # Confirm before running UPDATE / DELETE without WHERE
 collapse_production_connections = true  # Collapse Production section by default in connection list
 auto_save_log = false                   # Auto-append SQL execution log to daily log files
+auto_check_updates = true               # Run background update check on startup
+include_prerelease_updates = true       # Include prereleases (alpha / beta / rc) in update checks
 
 [keymap]                                # Dynamic rebinding of primary shortcuts (implemented)
 execute_sql = "F5"                      # Execute single statement (Ctrl+Enter always works as well)

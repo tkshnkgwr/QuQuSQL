@@ -53,7 +53,7 @@ crates/
 ### 3.1 `ququ-core`: `DbType` / `SqlDialect` の拡張と集約（実装済み）
 
 - `DbType` および `SqlDialect` に `Postgres` / `Mysql` / `Mssql` を追加済みです。
-- 従来 `ququ-ui` 側（`dialogs.rs` / `grid.rs` / `layout.rs`）に分散していた `DbType -> SqlDialect` 変換を、`DbType::to_dialect(self) -> SqlDialect` として `ququ-core` に集約しました。
+- 従来 `ququ-ui` 側（`dialogs/login.rs` / `grid/` / `layout/`）に分散していた `DbType -> SqlDialect` 変換を、`DbType::to_dialect(self) -> SqlDialect` として `ququ-core` に集約しました。
 - 併せて以下のヘルパーメソッドを `DbType` に定義し、UI 側の重複分岐を置き換え済みです：
   - `DbType::all() -> &'static [Self]`
   - `DbType::label(self) -> &'static str`
@@ -99,7 +99,7 @@ pub enum SslMode {
 
 ### 3.4 `ququ-ui`: 接続ダイアログ・エラー行ジャンプの拡張（実装済み）
 
-- **接続ダイアログ（`dialogs.rs`）**:
+- **接続ダイアログ（`dialogs/login.rs`）**:
   - `DbType` 選択時にポート番号を自動でデフォルト値へ補完する機能を実装済み（未編集時）。
   - SQLite（ファイル選択）、Oracle（Direct / TNS）、PostgreSQL / MySQL / SQL Server（ホスト・ポート・DB名・ユーザー・SSL モード・自己署名許可）のフォーム動的切替を実装済み。
 - **エラー行ジャンプ（`layout/bottom_panes.rs`）**:

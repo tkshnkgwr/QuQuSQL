@@ -399,13 +399,13 @@ pub fn export_table_specs_xlsx(specs: &[TableSpec]) -> Vec<u8> {
 
     // 2. 各テーブルシート（Excel のシート名一意制約と 31 文字上限を両立させる）
     let mut used_names = std::collections::HashSet::new();
-    used_names.insert("目次".to_string());
+    used_names.insert("目次".to_ascii_lowercase());
     for (idx, s) in specs.iter().enumerate() {
         let base = sanitize_sheet_name(&s.name, idx + 1);
         let mut unique = base.clone();
         let mut suffix = 2usize;
-        // 重複時は連番サフィックス分を末尾から確保して 31 文字以内に収める
-        while !used_names.insert(unique.clone()) {
+        // Excel はシート名重複を大文字・小文字無視で判定するため小文字化して管理する
+        while !used_names.insert(unique.to_ascii_lowercase()) {
             let tag = format!("_{suffix}");
             let max_chars = 31usize.saturating_sub(tag.chars().count());
             let head: String = base.chars().take(max_chars).collect();
@@ -544,7 +544,7 @@ pub fn export_table_specs_xlsx(specs: &[TableSpec]) -> Vec<u8> {
     build_stored_zip(&files)
 }
 
-/// Excel シート名の禁止文字を `_` へ置換し、31 文字以内に切り詰める（空なら `Sheet{N}`）。
+/// Excel シート名の禁止文字を `_` へ置換し、先頭・末尾の `'` を除去して 31 文字以内に切り詰める（空なら `Sheet{N}`）。
 fn sanitize_sheet_name(name: &str, fallback_num: usize) -> String {
     let cleaned: String = name
         .chars()
@@ -552,12 +552,12 @@ fn sanitize_sheet_name(name: &str, fallback_num: usize) -> String {
             '\\' | '/' | '?' | '*' | '[' | ']' | ':' => '_',
             other => other,
         })
-        .take(31)
         .collect();
-    if cleaned.trim().is_empty() {
+    let trimmed: String = cleaned.trim().trim_matches('\'').chars().take(31).collect();
+    if trimmed.is_empty() {
         format!("Sheet{fallback_num}")
     } else {
-        cleaned
+        trimmed
     }
 }
 
@@ -674,16 +674,24 @@ fn excel_col_name(mut col_idx: usize) -> String {
 fn esc_md(s: &str) -> String {
     s.replace('|', "\\|")
         .replace("\r\n", "<br>")
-        .replace('\n', "<br>")
+        .replace(['\n', '\r'], "<br>")
 }
 
-/// XML / HTML 属性値および要素テキスト向けに 5 種の特殊文字を実体参照化する。
+/// XML / HTML 属性値および要素テキスト向けに禁止制御文字を除去し、5 種の特殊文字を実体参照化する。
 fn esc_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            ch if ch < '\x20' && !matches!(ch, '\t' | '\n' | '\r') => {}
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 /// 標準 IEEE 802.3 CRC32 を計算する。
@@ -950,5 +958,41 @@ mod tests {
         assert!(workbook_xml.contains("name=\"目次\""));
         assert!(workbook_xml.contains("name=\"目次_2\""));
         assert!(workbook_xml.contains("_2\" sheetId=\"3\""));
+
+        // 大文字・小文字違いの重複シート名と XML 禁止制御文字のサニタイズ確認
+        let edge_specs = vec![
+            TableSpec {
+                owner: "S".into(),
+                name: "'users'".into(),
+                comments: "a\x00\x0b\x1fb".into(),
+                columns: vec![],
+                indexes: vec![],
+                constraints: vec![],
+            },
+            TableSpec {
+                owner: "S".into(),
+                name: "USERS".into(),
+                comments: "".into(),
+                columns: vec![],
+                indexes: vec![],
+                constraints: vec![],
+            },
+        ];
+        let edge_xlsx = export_table_specs_xlsx(&edge_specs);
+        let edge_entries = extract_stored_zip_entries(&edge_xlsx);
+        let edge_wb = edge_entries
+            .iter()
+            .find(|(n, _)| n == "xl/workbook.xml")
+            .map(|(_, d)| String::from_utf8(d.clone()).unwrap())
+            .unwrap();
+        assert!(edge_wb.contains("name=\"users\""));
+        assert!(edge_wb.contains("name=\"USERS_2\""));
+        let sheet2 = edge_entries
+            .iter()
+            .find(|(n, _)| n == "xl/worksheets/sheet2.xml")
+            .map(|(_, d)| String::from_utf8(d.clone()).unwrap())
+            .unwrap();
+        assert!(sheet2.contains("ab"));
+        assert!(!sheet2.contains('\x00'));
     }
 }

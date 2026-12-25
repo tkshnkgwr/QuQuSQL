@@ -4,9 +4,9 @@
 //! 列幅自動調整・列固定・非表示列管理、および単票（転置）ビューを提供する。
 
 use super::export::{
-    COPY_RANGE_OPTIONS, active_dialect, collect_readonly_view_cells, copy_readonly_view_range,
-    export_result_csv, export_result_insert_sql, export_result_json, export_result_markdown,
-    render_custom_export_dialog, result_set_to_tsv, save_export_dialog,
+    COPY_RANGE_OPTIONS, CopyFormat, active_dialect, collect_readonly_view_cells,
+    copy_readonly_view_range, export_result_csv, export_result_insert_sql, export_result_json,
+    export_result_markdown, render_custom_export_dialog, result_set_to_tsv, save_export_dialog,
 };
 use super::lob_modal::{open_lob_editor_readonly, render_lob_editor_dialog};
 use super::transform::visualize_invisibles;
@@ -138,6 +138,9 @@ pub(super) fn render_readonly_result_grid(
     ui.separator();
 
     if visible_cols.is_empty() {
+        state.selected_cell = None;
+        state.selection_anchor = None;
+        state.readonly_selection_stats_cache = None;
         ui.label("表示する列がありません（「表示」メニューから列を再表示できます）。");
         if let Some(n) = notice {
             state.status_notice = Some(n);
@@ -147,6 +150,34 @@ pub(super) fn render_readonly_result_grid(
 
     let disp_row_count = filtered_rows.len();
     let disp_col_count = visible_cols.len();
+
+    // フィルタ・ソート・列非表示適用後に選択座標を表示範囲へクランプし、正確な論理座標で集計を更新
+    if disp_row_count == 0 {
+        state.selected_cell = None;
+        state.selection_anchor = None;
+        state.readonly_selection_stats_cache = None;
+    } else {
+        if let Some((r, c)) = state.selected_cell {
+            state.selected_cell = Some((r.min(disp_row_count - 1), c.min(disp_col_count - 1)));
+        }
+        if let Some((r, c)) = state.selection_anchor {
+            state.selection_anchor = Some((r.min(disp_row_count - 1), c.min(disp_col_count - 1)));
+        }
+        if let Some(focus) = state.selected_cell {
+            let anchor = state.selection_anchor.unwrap_or(focus);
+            let rect = CellRect {
+                r0: anchor.0.min(focus.0),
+                r1: anchor.0.max(focus.0),
+                c0: anchor.1.min(focus.1),
+                c1: anchor.1.max(focus.1),
+            };
+            let vals = collect_readonly_view_cells(rs, &filtered_rows, &visible_cols, rect);
+            state.readonly_selection_stats_cache =
+                (!vals.is_empty()).then(|| ququ_core::compute_selection_stats(vals));
+        } else {
+            state.readonly_selection_stats_cache = None;
+        }
+    }
 
     // 転置表示（単票ビューモード）が有効な場合は縦 1 列表示へ切り替え
     if state.grid_view.transposed_mode {
@@ -495,16 +526,23 @@ pub(super) fn render_readonly_result_grid(
                             }
                             ui.separator();
                             if ui.button("この行を TSV コピー").clicked() {
-                                let line = visible_cols
-                                    .iter()
-                                    .map(|&c| {
-                                        rs.get(orig_row, c)
-                                            .map(|v| v.copy_str().into_owned())
-                                            .unwrap_or_default()
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\t");
-                                copy_text = Some(line);
+                                let row_rect = CellRect {
+                                    r0: disp_row,
+                                    r1: disp_row,
+                                    c0: 0,
+                                    c1: visible_cols.len().saturating_sub(1),
+                                };
+                                copy_text = Some(copy_readonly_view_range(
+                                    rs,
+                                    &filtered_rows,
+                                    &visible_cols,
+                                    row_rect,
+                                    CopyFormat {
+                                        is_csv: false,
+                                        with_header: false,
+                                    },
+                                ));
+                                notice = Some("この行を TSV コピーしました。".to_string());
                                 ui.close();
                             }
                         });

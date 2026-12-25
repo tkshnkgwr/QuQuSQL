@@ -53,7 +53,7 @@ Before implementing the 3 DBMS drivers, common foundation refactoring to elimina
 ### 3.1 `ququ-core`: Expanding & Consolidating `DbType` / `SqlDialect` (Implemented)
 
 - Added `Postgres` / `Mysql` / `Mssql` variants to `DbType` and `SqlDialect`.
-- Consolidated the `DbType -> SqlDialect` conversions previously scattered across 3 places in `ququ-ui` (`dialogs.rs` / `grid.rs` / `layout.rs`) into `DbType::to_dialect(self) -> SqlDialect` in `ququ-core`.
+- Consolidated the `DbType -> SqlDialect` conversions previously scattered across 3 places in `ququ-ui` (`dialogs/login.rs` / `grid/` / `layout/`) into `DbType::to_dialect(self) -> SqlDialect` in `ququ-core`.
 - Defined the following helper methods on `DbType` and replaced duplicated UI branches:
   - `DbType::all() -> &'static [Self]`
   - `DbType::label(self) -> &'static str`
@@ -99,7 +99,7 @@ Extended `quote_identifier` / `format_sql_literal` (`ququ-core::export`) and `pl
 
 ### 3.4 `ququ-ui`: Extending Connection Dialog & Error Line Jump (Implemented)
 
-- **Connection Dialog (`dialogs.rs`)**:
+- **Connection Dialog (`dialogs/login.rs`)**:
   - Implemented automatic default port filling when switching `DbType` (if unedited).
   - Implemented dynamic form switching for SQLite (file picker), Oracle (Direct / TNS), and PostgreSQL / MySQL / SQL Server (host, port, DB name, username, SSL mode, trust self-signed cert).
 - **Error Line Jump (`layout/bottom_panes.rs`)**:

@@ -367,6 +367,15 @@ fn worker_reports_errors_when_disconnected_or_connect_fails() {
         recv_event(&worker),
         DbEvent::Error { context, .. } if context == "スクリプト実行"
     ));
+    assert!(matches!(
+        recv_event(&worker),
+        DbEvent::ScriptFinished {
+            succeeded_count: 0,
+            failed_count: 1,
+            total_count: 1,
+            ..
+        }
+    ));
 
     worker.send(DbCommand::ExplainPlan {
         sql: "SELECT 1".to_string(),
@@ -658,4 +667,88 @@ fn worker_handles_metadata_explain_grep_specs_and_driver_errors() {
 
     worker.send(DbCommand::Disconnect);
     assert!(matches!(recv_event(&worker), DbEvent::Disconnected));
+}
+
+#[test]
+fn worker_disconnected_commands_never_hang_and_reconnect_failure_emits_disconnected() {
+    struct ToggleFailFactory {
+        fail_connect: Arc<AtomicBool>,
+        cancel_called: Arc<AtomicUsize>,
+    }
+    impl DbSessionFactory for ToggleFailFactory {
+        fn connect(
+            &self,
+            _profile: &ConnectionProfile,
+            _credentials: &ConnectCredentials,
+            _tns_admin_override: Option<&str>,
+        ) -> anyhow::Result<Box<dyn DbSession>> {
+            if self.fail_connect.load(Ordering::SeqCst) {
+                anyhow::bail!("再接続拒否シミュレーション");
+            }
+            Ok(Box::new(MockSession::new(Arc::clone(&self.cancel_called))))
+        }
+    }
+
+    let fail_connect = Arc::new(AtomicBool::new(false));
+    let factory = Arc::new(ToggleFailFactory {
+        fail_connect: Arc::clone(&fail_connect),
+        cancel_called: Arc::new(AtomicUsize::new(0)),
+    });
+    let worker = DbWorker::spawn(factory, Arc::new(|| {}));
+
+    // 未接続時の ExecuteScript は Error + ScriptFinished の両方を返す
+    worker.send(DbCommand::ExecuteScript {
+        statements: vec!["SELECT 1".into(), "SELECT 2".into()],
+        fetch_limit: 100,
+        allow_write: false,
+        stop_on_error: true,
+    });
+    assert!(matches!(recv_event(&worker), DbEvent::Error { .. }));
+    assert!(matches!(
+        recv_event(&worker),
+        DbEvent::ScriptFinished {
+            succeeded_count: 0,
+            failed_count: 2,
+            total_count: 2,
+            ..
+        }
+    ));
+
+    // 未接続時の各 busy コマンドも無応答にならない
+    worker.send(DbCommand::FetchMore {
+        sql: "SELECT 1".into(),
+        offset: 0,
+        limit: 10,
+    });
+    assert!(matches!(recv_event(&worker), DbEvent::Error { .. }));
+    worker.send(DbCommand::Commit);
+    assert!(matches!(recv_event(&worker), DbEvent::Error { .. }));
+    worker.send(DbCommand::Rollback);
+    assert!(matches!(recv_event(&worker), DbEvent::Error { .. }));
+    worker.send(DbCommand::LoadTableForEdit {
+        owner: "MOCK".into(),
+        table_name: "T".into(),
+        where_clause: String::new(),
+        order_by: String::new(),
+        fetch_limit: 10,
+    });
+    assert!(matches!(recv_event(&worker), DbEvent::Error { .. }));
+
+    // 接続中に再接続が失敗すると Disconnected と Error の両方が返る
+    let prof = ConnectionProfile::new_template(EnvironmentTier::Development, DbType::Oracle);
+    worker.send(DbCommand::Connect {
+        profile: prof.clone(),
+        credentials: ConnectCredentials::default(),
+        tns_admin_override: None,
+    });
+    assert!(matches!(recv_event(&worker), DbEvent::Connected { .. }));
+
+    fail_connect.store(true, Ordering::SeqCst);
+    worker.send(DbCommand::Connect {
+        profile: prof,
+        credentials: ConnectCredentials::default(),
+        tns_admin_override: None,
+    });
+    assert!(matches!(recv_event(&worker), DbEvent::Disconnected));
+    assert!(matches!(recv_event(&worker), DbEvent::Error { .. }));
 }

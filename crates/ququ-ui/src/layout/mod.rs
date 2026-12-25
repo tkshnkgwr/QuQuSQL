@@ -877,6 +877,7 @@ fn render_left_area(
                 let mut pending_jump = state.pending_editor_jump.take();
                 let objects_snapshot = state.objects.clone();
                 let selected_owner = state.selected_owner.clone();
+                let shortcuts_blocked = state.has_blocking_modal();
                 render_editor_pane(
                     ui,
                     EditorPaneContext {
@@ -889,6 +890,7 @@ fn render_left_area(
                         pending_jump: &mut pending_jump,
                         theme,
                         font_size,
+                        shortcuts_blocked,
                     },
                     actions,
                 );
@@ -1069,16 +1071,10 @@ fn consume_binding(i: &mut egui::InputState, spec: &str, fallback: (Modifiers, K
 
 /// グローバルショートカットキー（`config.toml` `[keymap]` 準拠）を処理する。
 ///
-/// 確認モーダルや接続/設定/バインド入力ダイアログが開いている間は、
+/// 確認モーダルや接続/設定/バインド入力/SQL ライブラリ/LOB 編集ダイアログが開いている間は、
 /// モーダル外の SQL 実行やタブ操作が誤発動しないようすべてのショートカットを抑止する。
 fn handle_shortcuts(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<AppAction>) {
-    if state.confirm_modal.is_some()
-        || state.login_dialog.open
-        || state.settings_dialog.open
-        || state.bind_dialog.open
-        || state.show_version_dialog
-        || state.show_db_info_dialog
-    {
+    if state.has_blocking_modal() {
         return;
     }
 
@@ -1343,5 +1339,82 @@ mod tests {
             Some((Modifiers::CTRL, Key::Slash))
         );
         assert_eq!(parse_key_binding("invalid-key"), None);
+    }
+
+    #[test]
+    fn e2e_blocking_modals_suppress_f5_and_readonly_blocks_other_statements() {
+        use crate::state::UiState;
+        use common_lib::auto_update::UpdateConfig;
+        use ququ_core::{AppConfig, ConnectionProfile, DbType, EnvironmentTier, WindowState};
+
+        let updater = EguiAutoUpdater::new(UpdateConfig::new("o", "r", "0.1.0", "app.exe"));
+        let theme = AppTheme::light();
+
+        let make_connected_ro_state = || {
+            let mut s = UiState::new(AppConfig::default(), WindowState::default(), vec![], None);
+            let mut p = ConnectionProfile::new_template(EnvironmentTier::Local, DbType::Sqlite);
+            p.read_only = true;
+            s.active_profile = Some(p);
+            s.read_only_session = true;
+            s.login_dialog.open = false;
+            if let Some(tab) = s.active_tab_mut() {
+                tab.text = "SELECT 1".to_string();
+                tab.cursor_byte_offset = 0;
+            }
+            s
+        };
+
+        let send_f5 = || egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::F5,
+                physical_key: Some(Key::F5),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+
+        // 1. SQL ライブラリポップアップ表示中は F5 が貫通しない
+        let mut s = make_connected_ro_state();
+        s.show_sql_lib_dialog = true;
+        let mut actions = Vec::new();
+        let mut out = egui::Context::default().run_ui(send_f5(), |ui| {
+            actions = render_main_ui(ui, &mut s, &theme, &updater);
+        });
+        out.textures_delta.clear();
+        assert!(actions.is_empty(), "モーダル表示中は F5 が発火しないこと");
+        assert!(s.logs.is_empty());
+
+        // 2. LOB エディタ表示中も F5 が貫通しない
+        let mut s = make_connected_ro_state();
+        s.grid_view.lob_editor.open = true;
+        let mut actions = Vec::new();
+        let mut out = egui::Context::default().run_ui(send_f5(), |ui| {
+            actions = render_main_ui(ui, &mut s, &theme, &updater);
+        });
+        out.textures_delta.clear();
+        assert!(actions.is_empty());
+
+        // 3. Read-Only 接続で更新系（REPLACE / BEGIN）に F5 を流すとブロックされログに残る
+        for sql in ["REPLACE INTO t VALUES (1)", "BEGIN NULL; END;"] {
+            let mut s = make_connected_ro_state();
+            if let Some(tab) = s.active_tab_mut() {
+                tab.text = sql.to_string();
+            }
+            let mut actions = Vec::new();
+            let mut out = egui::Context::default().run_ui(send_f5(), |ui| {
+                actions = render_main_ui(ui, &mut s, &theme, &updater);
+            });
+            out.textures_delta.clear();
+            assert!(
+                actions.is_empty(),
+                "Read-Only では {sql} の実行アクションが出ないこと"
+            );
+            assert!(
+                s.logs.iter().any(|l| l.is_error),
+                "Read-Only ブロックのエラーログが記録されること: {sql}"
+            );
+        }
     }
 }

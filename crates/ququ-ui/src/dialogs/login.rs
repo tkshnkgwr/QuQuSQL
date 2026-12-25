@@ -20,7 +20,19 @@ pub fn render_login_dialog(
     }
 
     let mut open = state.login_dialog.open;
+    let screen_rect = ctx.content_rect();
+    let backdrop_alpha = if state.config.dark_mode { 140 } else { 90 };
+    egui::Area::new(egui::Id::unique("login_modal_backdrop_area"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen_rect.min)
+        .show(ctx, |ui| {
+            ui.painter()
+                .rect_filled(screen_rect, 0.0, Color32::from_black_alpha(backdrop_alpha));
+            ui.allocate_response(screen_rect.size(), egui::Sense::click_and_drag());
+        });
+
     egui::Window::new("データベース接続・ログイン")
+        .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)
         .resizable(true)

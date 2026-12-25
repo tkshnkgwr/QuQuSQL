@@ -46,7 +46,6 @@ struct EditorToolbarFlags {
     is_production: bool,
     read_only_session: bool,
     busy: bool,
-    selected_cell: Option<(usize, usize)>,
     null_fg: Color32,
 }
 
@@ -75,7 +74,6 @@ pub(super) fn render_grid_editor(
         is_production: state.is_production(),
         read_only_session: state.read_only_session,
         busy: state.busy,
-        selected_cell: state.selected_cell,
         null_fg: theme.null_fg,
     };
     let mut out = EditorToolbarOut {
@@ -966,7 +964,7 @@ fn render_editor_toolbar(
             .clicked()
             {
                 state.grid_view.transposed_mode = !state.grid_view.transposed_mode;
-                if let Some((r, _)) = flags.selected_cell {
+                if let Some((r, _)) = ge.selection_focus {
                     state.grid_view.transposed_row = r;
                 }
             }
@@ -1365,6 +1363,9 @@ fn paste_tsv_into_grid(
             let mut new_vals = vec![CellValue::Null; ge.table.columns.len()];
             for (c_off, raw) in cells.iter().enumerate() {
                 let col = start_col + c_off;
+                if !ge.table.is_col_editable(col) {
+                    continue;
+                }
                 if let Some(col_meta) = ge.table.columns.get(col) {
                     new_vals[col] = parse_cell_input(raw, col_meta, true);
                     pasted_count += 1;
@@ -1376,6 +1377,9 @@ fn paste_tsv_into_grid(
 
         for (c_off, raw) in cells.iter().enumerate() {
             let col = start_col + c_off;
+            if !ge.table.is_col_editable(col) {
+                continue;
+            }
             let Some(col_meta) = ge.table.columns.get(col) else {
                 continue;
             };

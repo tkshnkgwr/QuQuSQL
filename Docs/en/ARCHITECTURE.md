@@ -99,7 +99,7 @@ graph TD
 
 ### 3.3 `ququ-db` and Driver Crates
 - **Unified Trait Design**:
-  - `DbDriver`: Connection establishment and capability flag declarations (`supports_rowid`, `supports_explain_plan`, `supports_dbms_output`, etc.).
+  - `DbSessionFactory`: Unified factory trait for establishing connections and constructing concrete sessions.
   - `DbSession`: Query execution (streaming/chunked fetch), cancel handles, transaction control (`commit` / `rollback`), and metadata retrieval (schemas, objects, columns, indexes, constraints, triggers, privileges, and **DDL retrieval**).
     - Oracle DDL retrieval prioritizes `DBMS_METADATA.GET_DDL` and includes a fallback reconstructing DDL from dictionary views on insufficient privilege errors. SQLite queries `sqlite_master`.
 - **Asynchronous Execution Worker (Non-Blocking UI)**:
@@ -111,7 +111,7 @@ graph TD
   - Adopts **`oracle-rs`**, yielding a single-binary architecture completely free of external Oracle Instant Client (OCI/ODPI-C DLL) dependencies.
   - Native `tokio`-based async communication prevents blocking the UI thread while delivering fast startup and low memory usage.
   - `tnsnames.ora` is parsed by `ququ-core` to resolve TNS aliases into `host / port / service_name (SID)` and passed to `oracle-rs` `Config`.
-  - Preserving the `DbDriver` / `DbSession` trait boundary ensures any alternative backend needed in the future can be swapped in without impacting UI or core layers.
+  - Preserving the `DbSessionFactory` / `DbSession` trait boundary ensures any alternative backend needed in the future can be swapped in without impacting UI or core layers.
 
 ### 3.4 `ququ-ui`
 - **Fast SQL Editor Widget (Phased Migration Approach)**:

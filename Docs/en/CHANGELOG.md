@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Fixed
+- **Pre-Release Full Audit (`/full-release-audit`) Fixes & Regression Tests**:
+  - Blocked global and editor shortcuts while any modal/popup (SQL Library, LOB editor, etc.) is open (`UiState::has_blocking_modal`) and added dimmed click-blocking backdrops to confirm, bind, and login dialogs.
+  - Hardened Read-Only and production guards by classifying `REPLACE` / `CALL` / `EXEC` / `BEGIN` / `DECLARE` / `VACUUM` / `ATTACH` / `DETACH`, failing closed on non-empty `StatementKind::Other`, and re-checking Read-Only state on `ProductionCommit` confirmation.
+  - Prevented `busy` / `script_running` deadlocks when disconnected, emitted `Disconnected` on failed reconnects, scoped `busy` clearing to matching DB events, and cleared stale state on `Disconnected` and `ObjectsLoaded`.
+  - Clamped readonly grid selection coordinates after filter/sort/hide, cached accurate view-mapped selection stats, reused escaped TSV row copy, enforced `is_col_editable` across paste/transform/sequence/duplicate/DML generation, and fixed form-view row selection in the editor grid.
+  - Added cancel checking to SQLite `load_table_for_edit`, closed empty transactions on `apply_dml_batch` SAVEPOINT rollback, added case-insensitive sheet deduplication and XML control-char stripping in `spec_export`, masked passwords in `ConnectCredentials`'s `Debug` impl, and guarded UTF-8 char boundaries in `insert_into_active_editor`.
+  - Added raw-input E2E regression tests in `ququ-ui` and edge-case tests in `ququ-db`, `ququ-sql`, and `ququ-core`.
+
 ---
 
 ## [0.1.5-beta] - 2026-12-25

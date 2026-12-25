@@ -86,6 +86,8 @@ struct QuQuApp {
     position_guard_checked: bool,
     /// `common_lib` ベースのバックグラウンド自動更新コントローラ
     updater: EguiAutoUpdater,
+    /// 前回 `updater` を構築した時点のプレリリース更新対象設定
+    last_include_prerelease: bool,
 }
 
 /// 現在の設定と保存先パスから `common_lib::auto_update` 用の [`UpdateConfig`] を構築する。
@@ -148,6 +150,7 @@ impl QuQuApp {
         });
         let worker = DbWorker::spawn(Arc::new(UnifiedDbFactory), repaint_cb);
 
+        let last_include_prerelease = config.include_prerelease_updates;
         let updater = EguiAutoUpdater::new(build_update_config(&config, storage.as_ref()));
         updater.cleanup_old_binaries_on_startup();
         if config.auto_check_updates {
@@ -166,6 +169,7 @@ impl QuQuApp {
             script_running: false,
             position_guard_checked: false,
             updater,
+            last_include_prerelease,
         }
     }
 
@@ -227,7 +231,23 @@ impl QuQuApp {
     /// 最終的な `ScriptFinished` 到着時に初めて `busy = false` へ戻す。
     fn process_db_events(&mut self, ctx: &egui::Context) {
         while let Some(ev) = self.worker.try_recv() {
-            if !self.script_running {
+            let clears_busy = matches!(
+                ev,
+                DbEvent::Connected { .. }
+                    | DbEvent::Disconnected
+                    | DbEvent::QueryFinished { .. }
+                    | DbEvent::FetchedMore { .. }
+                    | DbEvent::CommitFinished
+                    | DbEvent::RollbackFinished
+                    | DbEvent::DdlLoaded { .. }
+                    | DbEvent::EditableTableLoaded { .. }
+                    | DbEvent::GridApplyFinished { .. }
+                    | DbEvent::ExplainPlanLoaded { .. }
+                    | DbEvent::TableSpecsLoaded { .. }
+                    | DbEvent::DbGrepFinished { .. }
+                    | DbEvent::Error { .. }
+            );
+            if clears_busy && !self.script_running {
                 self.state.busy = false;
             }
             match ev {
@@ -263,16 +283,27 @@ impl QuQuApp {
                 }
                 DbEvent::Disconnected => {
                     self.state.active_profile = None;
+                    self.state.read_only_session = false;
                     self.state.db_info = None;
                     self.state.db_info_snapshot = None;
                     self.state.db_info_loading = false;
                     self.state.uncommitted_count = 0;
                     self.state.owners.clear();
                     self.state.objects.clear();
+                    self.state.selected_object_idx = None;
+                    self.state.selected_object_indices.clear();
                     self.state.columns.clear();
+                    self.state.detail_indexes.clear();
+                    self.state.detail_constraints.clear();
+                    self.state.detail_r_constraints.clear();
+                    self.state.detail_triggers.clear();
+                    self.state.detail_privileges.clear();
+                    self.state.detail_ddl.clear();
                     self.state.selected_column_idx = None;
                     self.state.pending_select_insert_table = None;
                     self.state.grid_editor = None;
+                    self.script_running = false;
+                    self.state.busy = false;
                     self.state.status_notice = Some("切断しました。".to_string());
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.state.window_title()));
                 }
@@ -444,7 +475,14 @@ impl QuQuApp {
                     self.state.selected_object_type = object_type;
                     self.state.objects = objects;
                     self.state.selected_object_idx = None;
+                    self.state.selected_object_indices.clear();
                     self.state.columns.clear();
+                    self.state.detail_indexes.clear();
+                    self.state.detail_constraints.clear();
+                    self.state.detail_r_constraints.clear();
+                    self.state.detail_triggers.clear();
+                    self.state.detail_privileges.clear();
+                    self.state.detail_ddl.clear();
                     self.state.selected_column_idx = None;
                 }
                 DbEvent::ColumnsLoaded {
@@ -785,10 +823,13 @@ impl QuQuApp {
                     if let Some(storage) = &self.state.storage {
                         let _ = storage.save_config(&self.state.config);
                     }
-                    if !matches!(
-                        self.updater.ui_state(),
-                        UpdateUiState::Installing { .. } | UpdateUiState::ReadyToRestart { .. }
-                    ) {
+                    if self.last_include_prerelease != self.state.config.include_prerelease_updates
+                        && !matches!(
+                            self.updater.ui_state(),
+                            UpdateUiState::Installing { .. } | UpdateUiState::ReadyToRestart { .. }
+                        )
+                    {
+                        self.last_include_prerelease = self.state.config.include_prerelease_updates;
                         self.updater = EguiAutoUpdater::new(build_update_config(
                             &self.state.config,
                             self.state.storage.as_ref(),
@@ -880,9 +921,22 @@ impl QuQuApp {
                     }
                 }
                 AppAction::CheckForUpdates => {
+                    if self.last_include_prerelease != self.state.config.include_prerelease_updates
+                        && !matches!(
+                            self.updater.ui_state(),
+                            UpdateUiState::Installing { .. } | UpdateUiState::ReadyToRestart { .. }
+                        )
+                    {
+                        self.last_include_prerelease = self.state.config.include_prerelease_updates;
+                        self.updater = EguiAutoUpdater::new(build_update_config(
+                            &self.state.config,
+                            self.state.storage.as_ref(),
+                        ));
+                    }
                     self.updater.check_in_background(ctx.clone(), true);
                 }
                 AppAction::RestartAfterUpdate => {
+                    self.worker.send(DbCommand::Disconnect);
                     if let Some(storage) = &self.state.storage {
                         let _ = storage.save_window_state(&self.state.window_state);
                         let _ = storage.save_config(&self.state.config);

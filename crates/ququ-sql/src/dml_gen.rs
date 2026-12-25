@@ -190,6 +190,9 @@ pub fn generate_grid_dml(
         let mut param_idx = 1usize;
 
         for (col_idx, new_val) in changed_cols {
+            if !table.is_col_editable(col_idx) {
+                continue;
+            }
             let col_meta = table
                 .columns
                 .get(col_idx)
@@ -208,6 +211,9 @@ pub fn generate_grid_dml(
 
         let (where_sql, mut where_params, where_preview) =
             build_row_where_clause(table, row, param_idx)?;
+        if set_sql_parts.is_empty() {
+            continue;
+        }
         params.append(&mut where_params);
 
         let set_clause = set_sql_parts.join(", ");
@@ -223,15 +229,19 @@ pub fn generate_grid_dml(
 
     // 3. INSERT（新規追加行）
     for row_vals in patch.active_inserted_rows() {
-        // 非 NULL 列を優先して対象とし、全列が NULL の場合のみ全列を NULL バインドで挿入する
+        // 編集可能列のうち非 NULL 列を優先して対象とし、全列が NULL の場合のみ編集可能全列を NULL バインドで挿入する
         let non_null_indices: Vec<usize> = row_vals
             .iter()
             .enumerate()
-            .filter_map(|(idx, val)| (!matches!(val, CellValue::Null)).then_some(idx))
+            .filter_map(|(idx, val)| {
+                (table.is_col_editable(idx) && !matches!(val, CellValue::Null)).then_some(idx)
+            })
             .collect();
 
         let target_indices: Vec<usize> = if non_null_indices.is_empty() {
-            (0..table.columns.len()).collect()
+            (0..table.columns.len())
+                .filter(|&idx| table.is_col_editable(idx))
+                .collect()
         } else {
             non_null_indices
         };
@@ -508,5 +518,16 @@ mod tests {
         let mut err_patch = GridPatch::new(2, 3);
         err_patch.toggle_delete_row(&table, 1);
         assert!(generate_grid_dml(&table, &err_patch).is_err());
+
+        // 編集不可列（仮想列）は複製行および INSERT / UPDATE 対象から除外される
+        table.row_keys[1] = Some(RowKey::PrimaryKey(vec![(
+            "ID".to_string(),
+            CellValue::Int(2),
+        )]));
+        table.col_editable[2] = false;
+        let mut ro_patch = GridPatch::new(2, 3);
+        ro_patch.duplicate_row(&table, 0);
+        let ro_dmls = generate_grid_dml(&table, &ro_patch).unwrap();
+        assert!(!ro_dmls[0].sql.contains("AGE"));
     }
 }

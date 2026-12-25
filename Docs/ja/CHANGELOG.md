@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+### Fixed
+- **リリース前総点検 (`/full-release-audit`) に伴う一括修正・回帰テスト強化**:
+  - モーダル／ポップアップ（SQL ライブラリ・LOB エディタ等）表示中のショートカット貫通抑止（`UiState::has_blocking_modal`）と確認/バインド/ログインダイアログへの背景クリック遮断暗幕追加。
+  - `StatementKind::Other`（`REPLACE` / `CALL` / `EXEC` / `BEGIN` / `DECLARE` / `VACUUM` / `ATTACH` / `DETACH`）の分類・フェイルクローズ化による Read-Only / 本番ガード強化、`ProductionCommit` 承認時の Read-Only 再検証。
+  - 未接続時の `ExecuteScript` 等による `busy` / `script_running` 固着解消、再接続失敗時の `Disconnected` 通知、`process_db_events` の `busy` 誤解除防止、`Disconnected` / `ObjectsLoaded` 時の状態クリア徹底。
+  - 結果グリッドのフィルタ/ソート/列非表示適用時の選択座標クランプ・正確な論理座標集計キャッシュ・右クリック TSV コピーのエスケープ統一、編集グリッドの編集不可列ガード（ペースト・変換・連番・複製・DML生成）および単票ビュー座標修正。
+  - SQLite `load_table_for_edit` のキャンセル対応と `apply_dml_batch` 失敗時の空トランザクション残留防止、`spec_export` の大文字・小文字シート名重複・XML 禁止制御文字対策、`ConnectCredentials` の `Debug` パスワードマスク化、UTF-8 挿入境界保護。
+  - `ququ-ui` の生キーイベント流し込み E2E 回帰テストおよび `ququ-db` / `ququ-sql` / `ququ-core` の境界値テストを追加。
+
 ---
 
 ## [0.1.5-beta] - 2026-12-25

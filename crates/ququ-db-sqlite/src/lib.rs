@@ -646,6 +646,9 @@ impl DbSession for SqliteSession {
             fetch_limit
         };
         while let Some(row) = rows.next()? {
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                anyhow::bail!("ユーザーによりクエリが中断されました。");
+            }
             if rs.row_count >= max_rows {
                 rs.has_more = true;
                 break;
@@ -696,10 +699,14 @@ impl DbSession for SqliteSession {
             return Ok(0);
         }
         // 外側トランザクションが未開始なら開始し、バッチ全体を SAVEPOINT で包んで部分反映を防ぐ
+        let started_tx = self.conn.is_autocommit();
         self.ensure_manual_tx()?;
-        self.conn
-            .execute_batch("SAVEPOINT ququ_grid_apply;")
-            .context("SAVEPOINT 開始に失敗しました")?;
+        if let Err(e) = self.conn.execute_batch("SAVEPOINT ququ_grid_apply;") {
+            if started_tx {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+            }
+            return Err(e).context("SAVEPOINT 開始に失敗しました");
+        }
 
         let mut total_affected = 0usize;
         for dml in dmls {
@@ -714,6 +721,9 @@ impl DbSession for SqliteSession {
                     let _ = self.conn.execute_batch(
                         "ROLLBACK TO SAVEPOINT ququ_grid_apply; RELEASE SAVEPOINT ququ_grid_apply;",
                     );
+                    if started_tx {
+                        let _ = self.conn.execute_batch("ROLLBACK;");
+                    }
                     return Err(e).with_context(|| {
                         format!(
                             "DML 実行に失敗し SAVEPOINT へロールバックしました: {}",
@@ -727,6 +737,9 @@ impl DbSession for SqliteSession {
                 let _ = self.conn.execute_batch(
                     "ROLLBACK TO SAVEPOINT ququ_grid_apply; RELEASE SAVEPOINT ququ_grid_apply;",
                 );
+                if started_tx {
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                }
                 anyhow::bail!(
                     "対象行の整合性エラー: 1 行の予定が {affected} 行に影響したため SAVEPOINT へロールバックしました: {}",
                     dml.preview_sql

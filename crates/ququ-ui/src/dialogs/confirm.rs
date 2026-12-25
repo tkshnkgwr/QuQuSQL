@@ -22,7 +22,19 @@ pub fn render_confirm_modal(
         Color32::from_rgb(191, 135, 0)
     };
 
+    let screen_rect = ctx.content_rect();
+    let backdrop_alpha = if state.config.dark_mode { 140 } else { 90 };
+    egui::Area::new(egui::Id::unique("confirm_modal_backdrop_area"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen_rect.min)
+        .show(ctx, |ui| {
+            ui.painter()
+                .rect_filled(screen_rect, 0.0, Color32::from_black_alpha(backdrop_alpha));
+            ui.allocate_response(screen_rect.size(), egui::Sense::click_and_drag());
+        });
+
     egui::Window::new(format!("⚠ {}", modal.title))
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .default_width(460.0)
@@ -88,7 +100,17 @@ fn execute_confirmed_action(
 ) {
     match action {
         ConfirmAction::ProductionCommit { .. } => {
-            actions.push(AppAction::Commit);
+            if state.read_only_session {
+                state.push_log(
+                    "COMMIT;".to_string(),
+                    "エラー: 読み取り専用モードのため COMMIT はブロックされました。".to_string(),
+                    true,
+                    None,
+                );
+                state.bottom_tab = crate::state::BottomTab::Log;
+            } else {
+                actions.push(AppAction::Commit);
+            }
         }
         ConfirmAction::ProductionSql { sql, .. }
         | ConfirmAction::DmlWithoutWhere { sql }
@@ -126,14 +148,29 @@ fn execute_confirmed_action(
     }
 }
 
-/// 未コミット変更がある状態での DB 切断確認モーダルを開く。
+/// 未コミット変更または未適用のグリッド編集がある状態での DB 切断確認モーダルを開く。
 pub fn open_disconnect_confirm(state: &mut UiState) {
-    state.confirm_modal = Some(ConfirmModal {
-        title: "未コミットの変更があります（切断確認）".to_string(),
-        message: format!(
-            "未コミットの DB 変更が {} 件あります。\nこのまま切断すると未コミットの変更はロールバックされます。切断してもよろしいですか？",
+    let has_grid_changes = state
+        .grid_editor
+        .as_ref()
+        .is_some_and(|ge| ge.patch.has_changes());
+    let mut lines = Vec::new();
+    if state.uncommitted_count > 0 {
+        lines.push(format!(
+            "・未コミットの DB 変更が {} 件あります（切断するとロールバックされます）。",
             state.uncommitted_count
-        ),
+        ));
+    }
+    if has_grid_changes {
+        lines.push(
+            "・テーブル編集グリッドに未適用（未 Apply）の変更があります（切断すると破棄されます）。"
+                .to_string(),
+        );
+    }
+    lines.push("このまま切断してもよろしいですか？".to_string());
+    state.confirm_modal = Some(ConfirmModal {
+        title: "未コミット／未適用の変更があります（切断確認）".to_string(),
+        message: lines.join("\n"),
         sql_preview: None,
         is_danger: state.is_production() || state.uncommitted_count > 0,
         confirm_label: "破棄して切断".to_string(),
@@ -173,6 +210,13 @@ pub fn open_exit_confirm(state: &mut UiState) {
             dirty_tabs.join(", ")
         ));
     }
+    if state
+        .grid_editor
+        .as_ref()
+        .is_some_and(|ge| ge.patch.has_changes())
+    {
+        lines.push("・テーブル編集グリッドに未適用（未 Apply）の変更があります。".to_string());
+    }
     lines.push("このまま保存・コミットせずに終了してもよろしいですか？".to_string());
 
     state.confirm_modal = Some(ConfirmModal {
@@ -206,6 +250,13 @@ pub fn open_restart_after_update_confirm(state: &mut UiState) {
             dirty_tabs.len(),
             dirty_tabs.join(", ")
         ));
+    }
+    if state
+        .grid_editor
+        .as_ref()
+        .is_some_and(|ge| ge.patch.has_changes())
+    {
+        lines.push("・テーブル編集グリッドに未適用（未 Apply）の変更があります。".to_string());
     }
     lines.push("このまま保存・コミットせずに再起動して最新版を適用しますか？".to_string());
 

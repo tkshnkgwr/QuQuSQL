@@ -99,7 +99,7 @@ graph TD
 
 ### 3.3 `ququ-db` およびドライバクレート群
 - **統一トレイト設計**:
-  - `DbDriver`: 接続確立、対応機能フラグ（`supports_rowid`, `supports_explain_plan`, `supports_dbms_output` 等）の宣言。
+  - `DbSessionFactory`: 接続確立・具象セッション生成の統一ファクトリトレイト。
   - `DbSession`: クエリ実行（ストリーミング/チャンクフェッチ）、実行キャンセルハンドル、トランザクション制御（`commit` / `rollback`）、メタデータ取得（スキーマ一覧、オブジェクト一覧、カラム・インデックス・制約・トリガ・権限・**DDL 取得**）。
     - Oracle の DDL 取得は `DBMS_METADATA.GET_DDL` を優先し、権限不足エラー時はディクショナリビューから DDL を再構築するフォールバックを備える。SQLite は `sqlite_master` から取得。
 - **非同期実行ワーカー（UI 非ブロッキング）**:
@@ -111,7 +111,7 @@ graph TD
   - **`oracle-rs`** を採用し、Oracle Instant Client（OCI/ODPI-C DLL）への外部依存を完全に排除した単一バイナリ構成とする。
   - `tokio` ベースのネイティブ非同期通信により、UI スレッドを一切ブロックせず、高速起動・省メモリを実現する。
   - `tnsnames.ora` は `ququ-core` 側のパーサで読み込み、TNS 名から `host / port / service_name (SID)` を解決して `oracle-rs` の `Config` へ渡す。
-  - `DbDriver` / `DbSession` トレイト境界は維持するため、万が一将来的に別バックエンドが必要になっても UI・コア層への影響なく差し替え可能。
+  - `DbSessionFactory` / `DbSession` トレイト境界は維持するため、万が一将来的に別バックエンドが必要になっても UI・コア層への影響なく差し替え可能。
 
 ### 3.4 `ququ-ui`
 - **高速 SQL エディタウィジェット（段階移行方式）**:

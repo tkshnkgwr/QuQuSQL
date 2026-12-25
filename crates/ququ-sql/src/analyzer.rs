@@ -49,10 +49,10 @@ pub fn analyze_statement(sql: &str) -> StatementKind {
 
     match head.as_str() {
         "SELECT" | "WITH" | "SHOW" | "PRAGMA" | "EXPLAIN" => StatementKind::Query,
-        "INSERT" | "UPDATE" | "DELETE" | "MERGE" => StatementKind::Dml,
-        "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "COMMENT" => {
-            StatementKind::Ddl
-        }
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "REPLACE" | "CALL" | "EXEC" | "EXECUTE"
+        | "BEGIN" | "DECLARE" => StatementKind::Dml,
+        "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "COMMENT"
+        | "VACUUM" | "ATTACH" | "DETACH" => StatementKind::Ddl,
         "COMMIT" => StatementKind::Commit,
         "ROLLBACK" => {
             // `ROLLBACK TO SAVEPOINT ...` は部分ロールバックのため DML 相当として扱う
@@ -358,5 +358,19 @@ mod tests {
         assert!(extract_single_table_select("SELECT * FROM (SELECT 1 FROM dual)").is_none());
         assert!(extract_single_table_select("SELECT 1 FROM a UNION SELECT 2 FROM b").is_none());
         assert!(extract_single_table_select("SELECT 1").is_none());
+
+        // 更新・DDL 扱いへ強化したキーワードの分類検証
+        for dml in [
+            "REPLACE INTO t VALUES (1)",
+            "CALL proc_a()",
+            "EXEC proc_a",
+            "BEGIN NULL; END;",
+            "DECLARE x INT;",
+        ] {
+            assert_eq!(analyze_statement(dml), StatementKind::Dml, "{dml}");
+        }
+        for ddl in ["VACUUM", "ATTACH 'a.db' AS a", "DETACH a"] {
+            assert_eq!(analyze_statement(ddl), StatementKind::Ddl, "{ddl}");
+        }
     }
 }

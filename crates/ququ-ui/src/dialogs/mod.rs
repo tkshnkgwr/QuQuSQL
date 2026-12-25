@@ -101,7 +101,19 @@ pub fn render_bind_dialog(ctx: &egui::Context, state: &mut UiState) -> Option<Bi
     let mut execute_clicked = false;
     let mut cancel_clicked = false;
 
+    let screen_rect = ctx.content_rect();
+    let backdrop_alpha = if state.config.dark_mode { 140 } else { 90 };
+    egui::Area::new(egui::Id::unique("bind_modal_backdrop_area"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen_rect.min)
+        .show(ctx, |ui| {
+            ui.painter()
+                .rect_filled(screen_rect, 0.0, Color32::from_black_alpha(backdrop_alpha));
+            ui.allocate_response(screen_rect.size(), egui::Sense::click_and_drag());
+        });
+
     egui::Window::new("バインド変数の入力")
+        .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)
         .resizable(true)

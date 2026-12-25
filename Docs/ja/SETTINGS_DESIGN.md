@@ -19,7 +19,10 @@
 %LOCALAPPDATA%\QuQuSQL\cache\
 ├── window_state.json          # ウィンドウ位置・サイズ・最大化・ペイン分割比率
 ├── query_history.sqlite       # SQL 実行履歴・抽出条件履歴（軽量ローカル DB）
-└── filter_history.json        # オブジェクト一覧・詳細のフィルタ入力履歴
+├── filter_history.json        # オブジェクト一覧・詳細のフィルタ入力履歴
+├── update_cache\              # 自動更新の GitHub Releases 照会キャッシュ
+└── logs\
+    └── update.log             # 自動更新処理ログ（256 KiB ローテーション）
 ```
 
 ---
@@ -41,6 +44,8 @@ tns_admin_path = ""                     # tnsnames.ora 手動指定パス（空�
 confirm_where_less_dml = true           # WHERE 句なし UPDATE / DELETE 実行前に確認
 collapse_production_connections = true  # 接続一覧で本番セクションを初期折りたたみ
 auto_save_log = false                   # SQL 実行ログを日別ファイルへ自動追記保存
+auto_check_updates = true               # 起動時にバックグラウンドで自動更新確認を実行
+include_prerelease_updates = true       # プレリリース版（alpha / beta / rc）も更新対象に含める
 
 [keymap]                                # 主要ショートカットの動的再割当（実装済み）
 execute_sql = "F5"                      # 単文実行（Ctrl+Enter も常に併用可能）

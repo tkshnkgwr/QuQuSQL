@@ -35,6 +35,8 @@ pub struct EditorPaneContext<'a> {
     pub theme: &'a AppTheme,
     /// エディタフォントサイズ（pt）。
     pub font_size: f32,
+    /// モーダル表示中などにエディタ内ショートカットを抑止するか。
+    pub shortcuts_blocked: bool,
 }
 
 /// 左上ペインの SQL エディタ本体・検索置換バー・矩形選択バー・補完ポップアップを描画する。
@@ -49,6 +51,7 @@ pub fn render_editor_pane(ui: &mut Ui, ctx: EditorPaneContext<'_>, actions: &mut
         pending_jump,
         theme,
         font_size,
+        shortcuts_blocked,
     } = ctx;
     // 検索・置換パネル（選択範囲内置換対応）
     if find_replace.open {
@@ -128,33 +131,37 @@ pub fn render_editor_pane(ui: &mut Ui, ctx: EditorPaneContext<'_>, actions: &mut
 
     // エディタ専用ショートカット（補完 Ctrl+Space / ヒント Ctrl+Shift+Space / 矩形選択 Alt+Shift+矢印 / 補完操作）
     // ※ TextEdit 本体が Tab / Enter / 矢印キーを消費する前に横取りする必要があるため、描画前に先に consume_key を行う。
-    let (trigger_comp, trigger_hint, rect_dir, esc_pressed, comp_up, comp_down, comp_accept) = ui
-        .input_mut(|i| {
-            let comp = i.consume_key(Modifiers::CTRL, Key::Space);
-            let hint = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Space);
-            let rdir = if i.modifiers.alt && i.modifiers.shift {
-                if i.key_pressed(Key::ArrowUp) {
-                    Some((-1isize, 0isize))
-                } else if i.key_pressed(Key::ArrowDown) {
-                    Some((1, 0))
-                } else if i.key_pressed(Key::ArrowLeft) {
-                    Some((0, -1))
-                } else if i.key_pressed(Key::ArrowRight) {
-                    Some((0, 1))
+    let (trigger_comp, trigger_hint, rect_dir, esc_pressed, comp_up, comp_down, comp_accept) =
+        if shortcuts_blocked {
+            (false, false, None, false, false, false, false)
+        } else {
+            ui.input_mut(|i| {
+                let comp = i.consume_key(Modifiers::CTRL, Key::Space);
+                let hint = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Space);
+                let rdir = if i.modifiers.alt && i.modifiers.shift {
+                    if i.key_pressed(Key::ArrowUp) {
+                        Some((-1isize, 0isize))
+                    } else if i.key_pressed(Key::ArrowDown) {
+                        Some((1, 0))
+                    } else if i.key_pressed(Key::ArrowLeft) {
+                        Some((0, -1))
+                    } else if i.key_pressed(Key::ArrowRight) {
+                        Some((0, 1))
+                    } else {
+                        None
+                    }
                 } else {
                     None
-                }
-            } else {
-                None
-            };
-            let esc = i.key_pressed(Key::Escape);
-            let cu = completion.open && i.consume_key(Modifiers::NONE, Key::ArrowUp);
-            let cd = completion.open && i.consume_key(Modifiers::NONE, Key::ArrowDown);
-            let ca = completion.open
-                && (i.consume_key(Modifiers::NONE, Key::Tab)
-                    || i.consume_key(Modifiers::NONE, Key::Enter));
-            (comp, hint, rdir, esc, cu, cd, ca)
-        });
+                };
+                let esc = i.key_pressed(Key::Escape);
+                let cu = completion.open && i.consume_key(Modifiers::NONE, Key::ArrowUp);
+                let cd = completion.open && i.consume_key(Modifiers::NONE, Key::ArrowDown);
+                let ca = completion.open
+                    && (i.consume_key(Modifiers::NONE, Key::Tab)
+                        || i.consume_key(Modifiers::NONE, Key::Enter));
+                (comp, hint, rdir, esc, cu, cd, ca)
+            })
+        };
 
     if esc_pressed {
         completion.open = false;

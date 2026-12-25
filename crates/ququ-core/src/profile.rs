@@ -366,10 +366,18 @@ impl ConnectionProfile {
 }
 
 /// 接続時のみメモリ上で扱う認証情報（`Drop` 時に内容をゼロクリアする）。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ConnectCredentials {
     /// 都度入力されたパスワード
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for ConnectCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectCredentials")
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 impl Drop for ConnectCredentials {
@@ -1143,6 +1151,14 @@ username = "devuser"
 
         assert!(paths.update_cache_dir().ends_with("update_cache"));
         assert!(paths.update_log_file().ends_with("update.log"));
+
+        // ConnectCredentials の Debug 出力でパスワードが平文露出しないこと
+        let creds = ConnectCredentials {
+            password: Some("super_secret".to_string()),
+        };
+        let dbg = format!("{creds:?}");
+        assert!(!dbg.contains("super_secret"));
+        assert!(dbg.contains("***"));
 
         let sample_path = paths.save_sample_theme().unwrap();
         assert!(sample_path.is_file());

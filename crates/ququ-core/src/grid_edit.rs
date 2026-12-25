@@ -415,7 +415,13 @@ impl GridPatch {
     /// 指定した論理行を複製して末尾に新規行として追加し、新しい論理行番号を返す。
     pub fn duplicate_row(&mut self, table: &EditableTableData, source_logical_row: usize) -> usize {
         let values = (0..self.col_count)
-            .map(|c| self.cell_value(table, source_logical_row, c).clone())
+            .map(|c| {
+                if table.is_col_editable(c) {
+                    self.cell_value(table, source_logical_row, c).clone()
+                } else {
+                    CellValue::Null
+                }
+            })
             .collect();
         self.insert_row(table, Some(values))
     }

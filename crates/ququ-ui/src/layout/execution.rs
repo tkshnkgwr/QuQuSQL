@@ -24,7 +24,12 @@ pub(super) fn request_explain_plan(state: &mut UiState, actions: &mut Vec<AppAct
     } else {
         return;
     };
-    let (clean, pre_binds) = extract_bind_directives_from_script(&raw);
+    let (_, script_binds) = extract_bind_directives_from_script(&tab.text);
+    let (clean, raw_binds) = extract_bind_directives_from_script(&raw);
+    let mut pre_binds = script_binds;
+    for (k, v) in raw_binds {
+        pre_binds.insert(k, v);
+    }
     let sql = if pre_binds.is_empty() {
         clean.trim().to_string()
     } else {
@@ -152,16 +157,17 @@ pub(super) fn execute_single_sql_with_guards(
         .as_ref()
         .is_some_and(|p| p.confirm_on_commit);
 
-    // 読み取り専用セッション中の更新系 SQL ブロック
+    // 読み取り専用セッション中の更新系 SQL ブロック（未知の StatementKind::Other も安全側でブロック）
     if state.read_only_session
-        && matches!(
+        && (matches!(
             kind,
             StatementKind::Dml | StatementKind::Ddl | StatementKind::Commit
-        )
+        ) || (kind == StatementKind::Other && !sql_to_run.trim().is_empty()))
     {
         state.push_log(
             sql_to_run,
-            "エラー: 読み取り専用モードのため更新系 SQL はブロックされました。".to_string(),
+            "エラー: 読み取り専用モードのため更新系（または更新可能性のある）SQL はブロックされました。"
+                .to_string(),
             true,
             None,
         );
@@ -401,7 +407,12 @@ pub(super) fn request_execute_script_statements(
                 has_write = true;
                 has_commit = true;
             }
-            StatementKind::Query | StatementKind::Rollback | StatementKind::Other => {}
+            StatementKind::Other => {
+                if !sql.trim().is_empty() {
+                    has_write = true;
+                }
+            }
+            StatementKind::Query | StatementKind::Rollback => {}
         }
     }
 

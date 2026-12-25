@@ -80,7 +80,7 @@ graph TD
     UI["ququ-ui (egui 0.38 2x2 UI・エディタ・結果/編集グリッド・ダイアログ)"]
     DbSqlite["ququ-db-sqlite (SQLite ドライバ: rusqlite 0.43 bundled)"]
     DbOracle["ququ-db-oracle (Oracle ドライバ: Pure Rust oracle-rs)"]
-    Db["ququ-db (DbDriver/DbSession トレイト・非同期 DB ワーカー)"]
+    Db["ququ-db (DbSessionFactory/DbSession トレイト・非同期 DB ワーカー)"]
     Sql["ququ-sql (トークナイザ・文分割・危険 DML 検知・最小差分 DML 生成)"]
     Core["ququ-core (ResultSet・EditableTableData・エクスポート・設定/tnsnames)"]
 
@@ -104,7 +104,7 @@ graph TD
 | :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
 | `ququ-core`      | 省メモリ `ResultSet`、直接編集モデル (`EditableTableData` / `GridPatch`)、CSV/TSV/INSERT 出力、接続設定・`tnsnames.ora` パーサ、マルチ DBMS 方言定義 | なし                                                                  |
 | `ququ-sql`       | SQL トークナイザ・文分割・`StatementKind` 判定、`WHERE` なし危険 DML 検知、マルチ DBMS 対応最小差分パラメータ化 DML 生成                             | `ququ-core`                                                           |
-| `ququ-db`        | `DbDriver` / `DbSession` 抽象トレイト、UI 非ブロッキングの非同期 DB ワーカー                                                                         | `ququ-core`, `ququ-sql`                                               |
+| `ququ-db`        | `DbSessionFactory` / `DbSession` 抽象トレイト、UI 非ブロッキングの非同期 DB ワーカー                                                                 | `ququ-core`, `ququ-sql`                                               |
 | `ququ-db-sqlite` | SQLite ドライバ実装（`rusqlite 0.43` bundled、手動トランザクション、`SAVEPOINT` 保護適用）                                                           | `ququ-core`, `ququ-db`                                                |
 | `ququ-db-oracle` | Oracle Database ドライバ実装（Pure Rust `oracle-rs`、`ROWID` 編集、メタデータ取得）                                                                  | `ququ-core`, `ququ-db`                                                |
 | `ququ-ui`        | `egui 0.38` 2×2 レイアウト、SQL エディタ、仮想結果グリッド／編集グリッド、オブジェクトブラウザ、安全確認ダイアログ                                   | `ququ-core`, `ququ-sql`                                               |

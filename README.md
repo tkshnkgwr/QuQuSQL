@@ -80,7 +80,7 @@ graph TD
     UI["ququ-ui (egui 0.38 2x2 UI, Editor, Result/Edit Grid, Dialogs)"]
     DbSqlite["ququ-db-sqlite (SQLite Driver: rusqlite 0.43 bundled)"]
     DbOracle["ququ-db-oracle (Oracle Driver: Pure Rust oracle-rs)"]
-    Db["ququ-db (DbDriver/DbSession Traits & Async DB Worker)"]
+    Db["ququ-db (DbSessionFactory/DbSession Traits & Async DB Worker)"]
     Sql["ququ-sql (Tokenizer, Splitter, Dangerous DML Check, Minimal-Diff DML Gen)"]
     Core["ququ-core (ResultSet, EditableTableData, Export, Config/tnsnames)"]
 
@@ -104,7 +104,7 @@ graph TD
 | :--------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
 | `ququ-core`      | Low-memory `ResultSet`, direct editing model (`EditableTableData` / `GridPatch`), CSV/TSV/INSERT export, connection profiles, `tnsnames.ora` parser, multi-DBMS dialect definitions | None                                                                  |
 | `ququ-sql`       | SQL tokenizer, statement splitter, `StatementKind` detection, `WHERE`-less dangerous DML detection, multi-DBMS minimal-diff parameterized DML generation                            | `ququ-core`                                                           |
-| `ququ-db`        | `DbDriver` / `DbSession` abstraction traits, non-blocking asynchronous DB worker                                                                                                    | `ququ-core`, `ququ-sql`                                               |
+| `ququ-db`        | `DbSessionFactory` / `DbSession` abstraction traits, non-blocking asynchronous DB worker                                                                                            | `ququ-core`, `ququ-sql`                                               |
 | `ququ-db-sqlite` | SQLite driver implementation (`rusqlite 0.43` bundled, manual transactions, `SAVEPOINT`-protected apply)                                                                            | `ququ-core`, `ququ-db`                                                |
 | `ququ-db-oracle` | Oracle Database driver implementation (Pure Rust `oracle-rs`, `ROWID` editing, metadata retrieval)                                                                                  | `ququ-core`, `ququ-db`                                                |
 | `ququ-ui`        | `egui 0.38` 2×2 layout, SQL editor, virtual result/edit grids, object browser, safety confirmation dialogs                                                                          | `ququ-core`, `ququ-sql`                                               |

@@ -15,13 +15,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-/// 結果到着時には `repaint_callback` を通じて UI スレッドの再描画を即時トリガします。
 /// ドライバ固有のキャンセルフックをスレッド間で共有するための型エイリアス。
 type CancelHookSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
 /// UI スレッドとは独立した専用ワーカースレッドで `DbSession` を所有・実行する管理構造体。
 ///
 /// コマンド送信・イベント受信にはノンブロッキングな MPSC チャネルを用い、
+/// 結果到着時には `repaint_callback` を通じて UI スレッドの再描画を即時トリガします。
 pub struct DbWorker {
     /// UI スレッドからワーカーへのコマンド送信端
     cmd_tx: Sender<DbCommand>,
@@ -134,6 +134,7 @@ fn worker_loop(
                 tns_admin_override,
             } => {
                 // 新規接続前に旧セッションの割り込みフックと接続本体を確実に解放する
+                let had_session = session.is_some();
                 if let Ok(mut guard) = cancel_hook.lock() {
                     *guard = None;
                 }
@@ -156,6 +157,9 @@ fn worker_loop(
                         );
                     }
                     Err(e) => {
+                        if had_session {
+                            send_event(&event_tx, repaint.as_ref(), DbEvent::Disconnected);
+                        }
                         send_event(
                             &event_tx,
                             repaint.as_ref(),
@@ -209,12 +213,25 @@ fn worker_loop(
             } => {
                 cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
+                    let total_count = statements.len();
                     send_event(
                         &event_tx,
                         repaint.as_ref(),
                         DbEvent::Error {
                             context: "スクリプト実行".to_string(),
                             message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::ScriptFinished {
+                            succeeded_count: 0,
+                            failed_count: total_count,
+                            total_count,
+                            has_ddl: false,
+                            has_uncommitted: false,
+                            uncommitted_count: 0,
                         },
                     );
                     continue;
@@ -278,6 +295,14 @@ fn worker_loop(
             DbCommand::FetchMore { sql, offset, limit } => {
                 cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "追加フェッチ".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
                     continue;
                 };
                 match sess.fetch_more(&sql, offset, limit) {
@@ -296,6 +321,14 @@ fn worker_loop(
             }
             DbCommand::Commit => {
                 let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "コミット".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
                     continue;
                 };
                 match sess.commit() {
@@ -312,6 +345,14 @@ fn worker_loop(
             }
             DbCommand::Rollback => {
                 let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "ロールバック".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
                     continue;
                 };
                 match sess.rollback() {
@@ -398,6 +439,14 @@ fn worker_loop(
                 name,
             } => {
                 let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "DDL取得".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
                     continue;
                 };
                 match sess.get_ddl(&owner, &object_type, &name) {
@@ -570,6 +619,14 @@ fn worker_loop(
             } => {
                 cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "テーブル読込".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
                     continue;
                 };
                 match sess.load_table_for_edit(
@@ -608,6 +665,14 @@ fn worker_loop(
                     continue;
                 }
                 let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "グリッド反映".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
                     continue;
                 };
                 let statement_count = dmls.len();
@@ -664,6 +729,14 @@ fn worker_loop(
             DbCommand::LoadTableSpecs { targets, format } => {
                 cancel_flag.store(false, Ordering::SeqCst);
                 let Some(sess) = session.as_mut() else {
+                    send_event(
+                        &event_tx,
+                        repaint.as_ref(),
+                        DbEvent::Error {
+                            context: "仕様書出力".to_string(),
+                            message: "データベースに接続されていません。".to_string(),
+                        },
+                    );
                     continue;
                 };
                 let mut specs = Vec::with_capacity(targets.len());
@@ -767,9 +840,19 @@ fn run_single_sql(
     // UI 側ガードに加え、ワーカー層でも Read-Only 時の更新系実行を二重防衛する。
     // なお ROLLBACK は変更の取り消し（安全側操作）であるため Read-Only 状態でも常に許可する。
     let res: anyhow::Result<QueryOutcome> = match kind {
-        StatementKind::Query | StatementKind::Other => sess
+        StatementKind::Query => sess
             .execute_query(&sql, fetch_limit)
             .map(QueryOutcome::Rows),
+        StatementKind::Other => {
+            if !allow_write && !sql.trim().is_empty() {
+                Err(anyhow::anyhow!(
+                    "読み取り専用モードのため、更新可能性のある SQL の実行はブロックされました。"
+                ))
+            } else {
+                sess.execute_query(&sql, fetch_limit)
+                    .map(QueryOutcome::Rows)
+            }
+        }
         StatementKind::Dml => {
             if !allow_write {
                 Err(anyhow::anyhow!(

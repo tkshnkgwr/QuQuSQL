@@ -787,6 +787,8 @@ pub struct UiState {
     pub selection_anchor: Option<(usize, usize)>,
     /// 結果グリッド上でマウスドラッグによる範囲選択中かどうか
     pub grid_selecting: bool,
+    /// フィルタ・ソート・列非表示を反映済みの結果グリッド選択集計キャッシュ
+    pub readonly_selection_stats_cache: Option<ququ_core::SelectionStats>,
     /// テーブル直接編集モードの状態（有効時はこちらを優先描画する）
     pub grid_editor: Option<GridEditorState>,
     /// グリッド表示カスタマイズ・インメモリ検索／フィルタ／ソート状態
@@ -931,6 +933,7 @@ impl UiState {
             selected_cell: None,
             selection_anchor: None,
             grid_selecting: false,
+            readonly_selection_stats_cache: None,
             grid_editor: None,
             grid_view: GridViewState::default(),
             filter_history,
@@ -1077,9 +1080,27 @@ impl UiState {
     }
 
     /// アクティブな SQL エディタのカーソル位置へテキストを挿入する。
+    /// モーダルまたは操作を遮断するポップアップが表示中かどうかを返す。
+    pub fn has_blocking_modal(&self) -> bool {
+        self.confirm_modal.is_some()
+            || self.login_dialog.open
+            || self.settings_dialog.open
+            || self.bind_dialog.open
+            || self.show_version_dialog
+            || self.show_db_info_dialog
+            || self.show_sql_lib_dialog
+            || self.grid_view.lob_editor.open
+            || self.grid_view.custom_export_open
+            || self.grid_view.sequence_dialog_open
+    }
+
+    /// 現在アクティブな SQL タブのカーソル位置へ文字列を挿入し、未保存マークを付ける。
     pub fn insert_into_active_editor(&mut self, snippet: &str) {
         if let Some(tab) = self.active_tab_mut() {
-            let pos = tab.cursor_byte_offset.min(tab.text.len());
+            let mut pos = tab.cursor_byte_offset.min(tab.text.len());
+            while pos > 0 && !tab.text.is_char_boundary(pos) {
+                pos -= 1;
+            }
             tab.text.insert_str(pos, snippet);
             tab.cursor_byte_offset = pos + snippet.len();
             tab.dirty = true;
@@ -1102,9 +1123,14 @@ impl UiState {
             .collect()
     }
 
-    /// 未コミット変更または未保存 SQL タブが存在するかを返す（終了確認ガード用）。
+    /// 未コミット変更・未保存 SQL タブ・未適用のグリッド編集が存在するかを返す（終了確認ガード用）。
     pub fn has_unsaved_work(&self) -> bool {
-        self.uncommitted_count > 0 || self.tabs.iter().any(|t| t.dirty)
+        self.uncommitted_count > 0
+            || self.tabs.iter().any(|t| t.dirty)
+            || self
+                .grid_editor
+                .as_ref()
+                .is_some_and(|ge| ge.patch.has_changes())
     }
 
     /// 実行ログエントリを追加する（最大 500 件まで保持）。
@@ -1159,29 +1185,7 @@ impl UiState {
         if let Some(ge) = &self.grid_editor {
             return ge.selection_stats();
         }
-        let rs = self.result.as_ref()?;
-        let focus = self.selected_cell?;
-        let anchor = self.selection_anchor.unwrap_or(focus);
-        let r0 = anchor.0.min(focus.0);
-        let r1 = anchor.0.max(focus.0);
-        let c0 = anchor.1.min(focus.1);
-        let c1 = anchor.1.max(focus.1);
-
-        let mut cells = Vec::new();
-        for r in r0..=r1 {
-            if r >= rs.row_count {
-                break;
-            }
-            for c in c0..=c1 {
-                if let Some(v) = rs.get(r, c) {
-                    cells.push(v);
-                }
-            }
-        }
-        if cells.is_empty() {
-            return None;
-        }
-        Some(ququ_core::compute_selection_stats(cells))
+        self.readonly_selection_stats_cache.clone()
     }
 }
 

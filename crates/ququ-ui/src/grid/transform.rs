@@ -137,6 +137,9 @@ pub(super) fn apply_transform_to_rect(
             continue;
         };
         for col in rect.c0..=rect.c1 {
+            if !ge.table.is_col_editable(col) {
+                continue;
+            }
             let Some(col_meta) = ge.table.columns.get(col) else {
                 continue;
             };
@@ -179,6 +182,9 @@ pub(super) fn apply_sequence_to_rect(
             continue;
         };
         for col in rect.c0..=rect.c1 {
+            if !ge.table.is_col_editable(col) {
+                continue;
+            }
             let Some(col_meta) = ge.table.columns.get(col) else {
                 continue;
             };
