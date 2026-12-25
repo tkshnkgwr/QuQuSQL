@@ -12,7 +12,7 @@ members = [
 default-members = ["crates/ququ-app"]
 
 [workspace.package]
-version = "0.1.5-beta"
+version = "0.1.6-beta"
 edition = "2024"
 rust-version = "1.95"
 authors = ["QuQuSQL developers"]

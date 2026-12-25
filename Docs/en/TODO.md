@@ -2,7 +2,7 @@
 
 This document cross-checks the current implementation against the specifications ([SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)) and organizes **remaining minor polish items / future backlog** alongside **completed items**.
 
-> **Current Milestone (`v0.1.5-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
+> **Current Milestone (`v0.1.6-beta`)**: All planned phases—Phase 1 (MVP Foundation), Phase 2 (OSqlGrid Direct Editing), Phase 1–2 Completion & Usability Enhancements, Phase 3 (OSqlEdit Enhancements), and **Phase 4 (Operational Enhancements & Extensions)**—as well as **Phase 5-0 (Multi-DBMS Common Foundation)** are complete!
 
 ---
 
@@ -34,7 +34,8 @@ Minor improvement items remaining from cross-checking against the specifications
 
 ## 3. Completed Archive
 
-### Quality, CI, Auto-Update & UI Polish (Completed in v0.1.3-beta – v0.1.5-beta)
+### Quality, CI, Auto-Update & UI Polish (Completed in v0.1.3-beta – v0.1.6-beta)
+- [x] **Pre-Release Audit & Module Splitting (`v0.1.6-beta`)**: Fixed safety-guard, grid, and DB-worker issues with E2E regression tests via `/full-release-audit`; split `grid/editor.rs`, `ququ-db-oracle/src/lib.rs`, and `editor.rs` into submodules.
 - [x] **Auto-Update Feature (`v0.1.5-beta`)**: Integrated `common_lib v0.6.0` (`auto_update`, `egui`) with GitHub Releases checks, SHA-256 verified self-swap, menu bar update badge, Settings/Help entry points, and `vivivi`-aligned CI/Release workflows.
 - [x] **Incremental File Splitting (`v0.1.5-beta`)**: Split `ququ-ui/src/dialogs.rs` (5 submodules) and `ququ-db/src/worker.rs` (4 submodules).
 - [x] **Clippy Fix & Project Inspection Improvements (`v0.1.4-beta`)**: Fixed `clippy::needless-borrow`, synced `rust-version = "1.95"`, added cancel on `DbWorker::drop`, hardened `build_stored_zip` / `build_history_highlight_job` bounds, removed dead code, and added `release.yml`.

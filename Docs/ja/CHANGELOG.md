@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+---
+
+## [0.1.6-beta] - 2026-12-25
+
+### Changed
+- **肥大ファイル段階分割リファクタリング (`ququ-ui`, `ququ-db-oracle`)**:
+  - `crates/ququ-ui/src/grid/editor.rs`（1,671 行）を 4 サブモジュール（`mod.rs`, `toolbar.rs`, `actions.rs`, `transposed.rs`）へ分割。
+  - `crates/ququ-db-oracle/src/lib.rs`（1,650 行）から `config.rs` / `ddl.rs` / `convert.rs` / `tests.rs` を分離。
+  - `crates/ququ-ui/src/editor.rs`（1,517 行）を 5 サブモジュール（`mod.rs`, `highlight.rs`, `search.rs`, `ops.rs`, `tests.rs`）へ分割。
+
 ### Fixed
 - **リリース前総点検 (`/full-release-audit`) に伴う一括修正・回帰テスト強化**:
   - モーダル／ポップアップ（SQL ライブラリ・LOB エディタ等）表示中のショートカット貫通抑止（`UiState::has_blocking_modal`）と確認/バインド/ログインダイアログへの背景クリック遮断暗幕追加。

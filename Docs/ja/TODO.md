@@ -2,7 +2,7 @@
 
 現在の実装状況と仕様書（[SPECIFICATION.md](./SPECIFICATION.md) / [GUI_DESIGN.md](./GUI_DESIGN.md) / [SETTINGS_DESIGN.md](./SETTINGS_DESIGN.md)）をコードベースと照合し、**残りの細かなブラッシュアップ候補・将来バックログ**と**完了済み項目**を整理しています。
 
-> **現在の到達点 (`v0.1.5-beta`)**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズに加え、**Phase 5-0（マルチ DBMS 共通基盤整備）** が完了済みです！
+> **現在の到達点 (`v0.1.6-beta`)**: Phase 1（MVP 基盤）・Phase 2（OSqlGrid 直接編集）・Phase 1〜2 補完＆実用性強化・Phase 3（OSqlEdit 高度化）・**Phase 4（運用強化・拡張）** の全計画フェーズに加え、**Phase 5-0（マルチ DBMS 共通基盤整備）** が完了済みです！
 
 ---
 
@@ -34,7 +34,8 @@
 
 ## 3. 完了済みアーカイブ
 
-### 品質・CI 改善・自動更新・UI ブラッシュアップ（v0.1.3-beta 〜 v0.1.5-beta 完了）
+### 品質・CI 改善・自動更新・UI ブラッシュアップ（v0.1.3-beta 〜 v0.1.6-beta 完了）
+- [x] **リリース前総点検・モジュール分割（`v0.1.6-beta`）**: `/full-release-audit` による安全ガード・グリッド・DB ワーカー修正＆E2E 回帰テスト追加、`grid/editor.rs`・`ququ-db-oracle/src/lib.rs`・`editor.rs` のサブモジュール分割。
 - [x] **自動更新機能実装（`v0.1.5-beta`）**: `common_lib v0.6.0`（`auto_update`, `egui`）を導入し、GitHub Releases 照会・SHA-256 検証付き自己置換・更新バッジ・設定/ヘルプ導線・`vivivi` 準拠 CI/Release ワークフローを整備。
 - [x] **肥大ファイル段階分割（`v0.1.5-beta`）**: `ququ-ui/src/dialogs.rs`（5 サブモジュール化）および `ququ-db/src/worker.rs`（4 サブモジュール化）。
 - [x] **Clippy 修正・プロジェクト検査対応 (`v0.1.4-beta`)**: `clippy::needless-borrow` 修正、`rust-version = "1.95"` 同期、`DbWorker::drop` キャンセル送信、`build_stored_zip` / `build_history_highlight_job` 境界ガード、デッドコード整理、`release.yml` 追加。

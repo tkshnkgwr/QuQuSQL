@@ -6,6 +6,16 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+---
+
+## [0.1.6-beta] - 2026-12-25
+
+### Changed
+- **Incremental Large-File Refactoring (`ququ-ui`, `ququ-db-oracle`)**:
+  - Split `crates/ququ-ui/src/grid/editor.rs` (1,671 lines) into 4 submodules (`mod.rs`, `toolbar.rs`, `actions.rs`, `transposed.rs`).
+  - Extracted `config.rs`, `ddl.rs`, `convert.rs`, and `tests.rs` from `crates/ququ-db-oracle/src/lib.rs` (1,650 lines).
+  - Split `crates/ququ-ui/src/editor.rs` (1,517 lines) into 5 submodules (`mod.rs`, `highlight.rs`, `search.rs`, `ops.rs`, `tests.rs`).
+
 ### Fixed
 - **Pre-Release Full Audit (`/full-release-audit`) Fixes & Regression Tests**:
   - Blocked global and editor shortcuts while any modal/popup (SQL Library, LOB editor, etc.) is open (`UiState::has_blocking_modal`) and added dimmed click-blocking backdrops to confirm, bind, and login dialogs.
