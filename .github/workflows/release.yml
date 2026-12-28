@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "リリース対象のタグ名（例: v0.1.6-beta）"
+        description: "リリース対象のタグ名（例: v0.1.7-beta）"
         required: true
         type: string
 

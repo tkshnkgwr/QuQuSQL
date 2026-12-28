@@ -1166,7 +1166,7 @@ fn insert_query_history_sqlite(
             sql,
             summary,
             if is_error { 1i64 } else { 0i64 },
-            elapsed_ms.map(|v| v as i64),
+            elapsed_ms.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
         ],
     )?;
     Ok(conn.last_insert_rowid())

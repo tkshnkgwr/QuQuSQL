@@ -6,7 +6,7 @@
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg)](https://www.rust-lang.org)
-[![Version](https://img.shields.io/badge/version-v0.1.6--beta-brightgreen.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-v0.1.7--beta-brightgreen.svg)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://github.com/tkshnkgwr/QuQuSQL)
 
 [English](./README.md) | [日本語](./README_JA.md)
@@ -24,7 +24,7 @@ Instead of relying on heavy Electron / JVM tools or switching between separate a
 * **Development Approach**:
   The Rust architecture and implementation are developed in active collaboration with AI (Gemini).
 * **Current Status**:
-  Currently in beta (`v0.1.6-beta`). All planned features across Phase 1 (MVP foundation, SQL execution, object browser, production safeguards), Phase 2 (direct table editing, `SAVEPOINT`-protected batch apply, range copy/aggregation, Zed-style tab bar), Phase 3 (advanced OSqlEdit features, code completion, SQL formatting, Explain Plan, bind variables, batch table specification export, execution history & SQL library), Phase 4 (in-DB grep, single-record form view, long-text/LOB editing dialog, updatable view / virtual column detection, external themes & keymap customization), and **Phase 5-0 (multi-DBMS common foundation: dialect abstraction, connection profile/form extensions, and error line extraction)** are implemented. Phase 5-1 and beyond (individual DBMS driver crates for PostgreSQL / MySQL / SQL Server) are planned for future releases.
+  Currently in beta (`v0.1.7-beta`). All planned features across Phase 1 (MVP foundation, SQL execution, object browser, production safeguards), Phase 2 (direct table editing, `SAVEPOINT`-protected batch apply, range copy/aggregation, Zed-style tab bar), Phase 3 (advanced OSqlEdit features, code completion, SQL formatting, Explain Plan, bind variables, batch table specification export, execution history & SQL library), Phase 4 (in-DB grep, single-record form view, long-text/LOB editing dialog, updatable view / virtual column detection, external themes & keymap customization), and **Phase 5-0 (multi-DBMS common foundation: dialect abstraction, connection profile/form extensions, and error line extraction)** are implemented. Phase 5-1 and beyond (individual DBMS driver crates for PostgreSQL / MySQL / SQL Server) are planned for future releases.
 * **Pure Rust & Safety First**:
   Uses Pure Rust Oracle connectivity (`oracle-rs`) requiring no Oracle Instant Client alongside bundled SQLite (`rusqlite 0.43`), with password-less profile storage, strict manual transactions, and built-in production environment guards.
 
@@ -67,6 +67,8 @@ Its high-information-density **2×2 split-pane layout** lets you view the **SQL 
   - **Strict Manual Transactions**: Never auto-commits; changes are confirmed or discarded solely through explicit `Commit` / `Rollback` actions.
   - **SAVEPOINT-Protected Apply**: Grid edits are applied under `SAVEPOINT` protection with strict single-row verification, automatically rolling back the entire batch if any inconsistency occurs.
   - **Production Environment Guard**: Provides environment-tier visual identification (`Local` / `Development` / `Staging` / `Production`), a persistent red warning banner on production connections, Read-Only initial connections, and a cancel-focused confirmation modal for `UPDATE` / `DELETE` statements without a `WHERE` clause.
+- 🔄 **Automatic Update Checks (`common_lib`)**:
+  - Uses `common_lib`'s auto-update module for startup/manual release checks, a notification badge on the right end of the menu bar, and auto-check/prerelease toggles in the settings dialog.
 
 ---
 
@@ -100,15 +102,15 @@ graph TD
     Sql --> Core
 ```
 
-| Crate            | Responsibilities & Roles                                                                                                                                                            | Workspace Dependencies                                                |
-| :--------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
-| `ququ-core`      | Low-memory `ResultSet`, direct editing model (`EditableTableData` / `GridPatch`), CSV/TSV/INSERT export, connection profiles, `tnsnames.ora` parser, multi-DBMS dialect definitions | None                                                                  |
-| `ququ-sql`       | SQL tokenizer, statement splitter, `StatementKind` detection, `WHERE`-less dangerous DML detection, multi-DBMS minimal-diff parameterized DML generation                            | `ququ-core`                                                           |
-| `ququ-db`        | `DbSessionFactory` / `DbSession` abstraction traits, non-blocking asynchronous DB worker                                                                                            | `ququ-core`, `ququ-sql`                                               |
-| `ququ-db-sqlite` | SQLite driver implementation (`rusqlite 0.43` bundled, manual transactions, `SAVEPOINT`-protected apply)                                                                            | `ququ-core`, `ququ-db`                                                |
-| `ququ-db-oracle` | Oracle Database driver implementation (Pure Rust `oracle-rs`, `ROWID` editing, metadata retrieval)                                                                                  | `ququ-core`, `ququ-db`                                                |
-| `ququ-ui`        | `egui 0.38` 2×2 layout, SQL editor, virtual result/edit grids, object browser, safety confirmation dialogs                                                                          | `ququ-core`, `ququ-sql`                                               |
-| `ququ-app`       | Application entrypoint (`eframe 0.38` + `mimalloc` + Windows Japanese font initialization)                                                                                          | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
+| Crate            | Responsibilities & Roles                                                                                                                                                            | Workspace Dependencies                                                              |
+| :--------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| `ququ-core`      | Low-memory `ResultSet`, direct editing model (`EditableTableData` / `GridPatch`), CSV/TSV/INSERT export, connection profiles, `tnsnames.ora` parser, multi-DBMS dialect definitions | None                                                                                |
+| `ququ-sql`       | SQL tokenizer, statement splitter, `StatementKind` detection, `WHERE`-less dangerous DML detection, multi-DBMS minimal-diff parameterized DML generation                            | `ququ-core`                                                                         |
+| `ququ-db`        | `DbSessionFactory` / `DbSession` abstraction traits, non-blocking asynchronous DB worker                                                                                            | `ququ-core`, `ququ-sql`                                                             |
+| `ququ-db-sqlite` | SQLite driver implementation (`rusqlite 0.43` bundled, manual transactions, `SAVEPOINT`-protected apply)                                                                            | `ququ-core`, `ququ-db`                                                              |
+| `ququ-db-oracle` | Oracle Database driver implementation (Pure Rust `oracle-rs`, `ROWID` editing, metadata retrieval)                                                                                  | `ququ-core`, `ququ-db`                                                              |
+| `ququ-ui`        | `egui 0.38` 2×2 layout, SQL editor, virtual result/edit grids, object browser, safety & update confirmation dialogs                                                                 | `ququ-core`, `ququ-sql`, `common_lib`                                               |
+| `ququ-app`       | Application entrypoint (`eframe 0.38` + `mimalloc` + Windows Japanese font initialization + auto-update orchestration)                                                              | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui`, `common_lib` |
 
 ---
 
@@ -130,8 +132,8 @@ cargo install --path crates/ququ-app
 # Install directly from GitHub (latest main)
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app
 
-# Install a specific version tag (e.g. v0.1.6-beta)
-cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.6-beta ququ-app
+# Install a specific version tag (e.g. v0.1.7-beta)
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.7-beta ququ-app
 
 # Force-update an existing installation to the latest version
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app --force

@@ -38,9 +38,9 @@ cargo test -p ququ-ui
 # 3. Oracle 実機統合テスト（接続情報を環境変数で指定時のみ）
 cargo test -p ququ-db-oracle -- --ignored --nocapture
 
-# 4. Clippy 静的解析・RustDoc ビルド検証（missing_docs 警告なし確認）
-cargo clippy --workspace --all-targets
-cargo doc --workspace --no-deps
+# 4. Clippy 静的解析・RustDoc ビルド検証（CI 準拠: 警告ゼロ確認）
+cargo clippy --workspace --all-targets -- -D warnings
+$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps --document-private-items
 ```
 
 ---

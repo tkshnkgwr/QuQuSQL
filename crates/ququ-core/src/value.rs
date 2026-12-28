@@ -145,22 +145,29 @@ fn format_iso_datetime_into(raw: &str, pattern: &str, buf: &mut String) {
 
     // パターン中のプレースホルダを先頭から順に置換する
     let mut rest = pat;
+    let mut seen_hour = false;
     while !rest.is_empty() {
         if let Some(next) = rest.strip_prefix("YYYY") {
             buf.push_str(yyyy);
             rest = next;
         } else if let Some(next) = rest.strip_prefix("MM") {
-            // 直前に ':' があるか、すでに月を出力済みで時刻部（HH 後）なら分として扱う
-            buf.push_str(mm);
+            // HH / HH24 出力後の "MM" は分として扱う（"HH:MM:SS" / "HH時MM分" 等に対応）
+            if seen_hour {
+                buf.push_str(mi);
+            } else {
+                buf.push_str(mm);
+            }
             rest = next;
         } else if let Some(next) = rest.strip_prefix("DD") {
             buf.push_str(dd);
             rest = next;
         } else if let Some(next) = rest.strip_prefix("HH24") {
             buf.push_str(hh);
+            seen_hour = true;
             rest = next;
         } else if let Some(next) = rest.strip_prefix("HH") {
             buf.push_str(hh);
+            seen_hour = true;
             rest = next;
         } else if let Some(next) = rest.strip_prefix("MI") {
             buf.push_str(mi);
@@ -175,15 +182,8 @@ fn format_iso_datetime_into(raw: &str, pattern: &str, buf: &mut String) {
             buf.push_str(ss);
             rest = next;
         } else if let Some(ch) = rest.chars().next() {
-            // "HH:MM:SS" 形式（MM が分の意味で使われる慣用表現）を補完する
-            if ch == ':' && rest.starts_with(":MM") {
-                buf.push(':');
-                buf.push_str(mi);
-                rest = &rest[3..];
-            } else {
-                buf.push(ch);
-                rest = &rest[ch.len_utf8()..];
-            }
+            buf.push(ch);
+            rest = &rest[ch.len_utf8()..];
         }
     }
 }
@@ -312,5 +312,17 @@ mod tests {
         CellValue::DateTime("2026-01-02T12:あ:00".into())
             .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH:MI:SS");
         assert_eq!(buf, "2026/01/02 00:00:00");
+    }
+
+    #[test]
+    fn datetime_formatting_distinguishes_month_and_minute_mm() {
+        let mut buf = String::new();
+        CellValue::DateTime("2026-01-02 03:04:05".into())
+            .write_display_into_with_date_format(&mut buf, "YYYY/MM/DD HH:MM:SS");
+        assert_eq!(buf, "2026/01/02 03:04:05");
+
+        CellValue::DateTime("2026-01-02 03:04:05".into())
+            .write_display_into_with_date_format(&mut buf, "YYYY年MM月DD日 HH時MM分");
+        assert_eq!(buf, "2026年01月02日 03時04分");
     }
 }

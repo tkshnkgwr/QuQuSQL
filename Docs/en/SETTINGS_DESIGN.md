@@ -168,5 +168,5 @@ accent_color = "#2F81F7"
 ## 5. Settings Dialog UI (`egui` / Vivivi Style)
 
 Implemented as a fixed-size, 2-pane modal dialog with a dimmed backdrop (left: category list, right: settings form):
-- Categories: `1. Display & Editor` / `2. Query & Connection` / `3. Safety Guards` / `4. Keymap`
+- Categories: `1. Display & Editor` / `2. Query & Connection` / `3. Safety Guards` / `4. Keymap` / `5. Updates`
 - Changes apply live to `egui::Context` theme, font size, ruler, and invisible characters (live preview); clicking "Save (OK)" persists to `config.toml`, while "Cancel" / `Esc` / close rolls back both `config` and `editor_opts`.

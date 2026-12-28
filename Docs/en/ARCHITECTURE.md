@@ -125,6 +125,8 @@ graph TD
 - **Object Browser & Details Pane**:
   - Assigns unique `id_salt` values to each pane's `egui::UiBuilder` to prevent widget ID collisions across internal `TableBuilder` instances.
   - Displays a pointing-hand cursor (`PointingHand`) on hover and provides `Get DDL` and `Insert All-Column SELECT` from the right-click context menu.
+- **Auto-Update UI (`common_lib`)**:
+  - Uses `common_lib` (`auto_update` / `egui` features) to provide the update confirmation dialog, the menu-bar notification badge, and the Updates tab in the settings dialog.
 
 ### 3.5 `ququ-app`
 - Lightweight, fast native window startup and event-loop management via `eframe` (rendering backend: **`glow` / OpenGL**).
@@ -132,6 +134,7 @@ graph TD
 - Version info is never hardcoded; `env!("CARGO_PKG_VERSION")` (inherited from root `Cargo.toml`) is dynamically read and passed to the UI.
 - Adopts **`mimalloc`** as the global allocator to minimize allocation latency and memory fragmentation during GUI rendering and large result-set processing.
 - Fast persistence and restoration of window size, pane split ratios, open tabs, and connection history.
+- Orchestrates background automatic update checks and update installation flows via `common_lib`.
 
 ---
 

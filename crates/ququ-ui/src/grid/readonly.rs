@@ -987,29 +987,83 @@ pub(super) fn compute_readonly_view_rows(
         indices.sort_by(|&a, &b| {
             let va = rs.get(a, sc).unwrap_or(&CellValue::Null);
             let vb = rs.get(b, sc).unwrap_or(&CellValue::Null);
-            let ord = compare_cell_values(va, vb);
-            if sort_ascending { ord } else { ord.reverse() }
+            match (va, vb) {
+                (CellValue::Null, CellValue::Null) => Ordering::Equal,
+                (CellValue::Null, _) => Ordering::Greater,
+                (_, CellValue::Null) => Ordering::Less,
+                _ => {
+                    let ord = compare_non_null_cell_values(va, vb);
+                    if sort_ascending { ord } else { ord.reverse() }
+                }
+            }
         });
     }
     indices
 }
 
-/// 2 つの [`CellValue`] をソート向けに比較する（NULL は常に末尾側へ寄せる）。
-fn compare_cell_values(a: &CellValue, b: &CellValue) -> Ordering {
-    match (a, b) {
-        (CellValue::Null, CellValue::Null) => Ordering::Equal,
-        (CellValue::Null, _) => Ordering::Greater,
-        (_, CellValue::Null) => Ordering::Less,
-        (CellValue::Int(x), CellValue::Int(y)) => x.cmp(y),
-        (CellValue::Float(x), CellValue::Float(y)) => x.total_cmp(y),
-        (CellValue::Int(x), CellValue::Float(y)) => (*x as f64).total_cmp(y),
-        (CellValue::Float(x), CellValue::Int(y)) => x.total_cmp(&(*y as f64)),
-        (CellValue::Decimal(x), CellValue::Decimal(y)) => {
-            match (x.parse::<f64>(), y.parse::<f64>()) {
-                (Ok(fx), Ok(fy)) => fx.total_cmp(&fy),
-                _ => x.cmp(y),
+/// 非 NULL セルの型カテゴリランクを返す（動的型混在時の全順序・推移律保証用）。
+fn cell_sort_rank(v: &CellValue) -> u8 {
+    match v {
+        CellValue::Int(_) | CellValue::Float(_) => 0,
+        CellValue::Decimal(_) => 1,
+        CellValue::Bool(_) => 2,
+        CellValue::Null | CellValue::Text(_) | CellValue::DateTime(_) | CellValue::Bytes(_) => 3,
+    }
+}
+
+/// `i64` と `f64` を精度落ちなく厳密比較する（`f64::total_cmp` と推移律を保つ）。
+fn compare_i64_f64(i: i64, f: f64) -> Ordering {
+    if f.is_nan() {
+        return if f.is_sign_negative() {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+    }
+    const MIN_I64_F64: f64 = -9_223_372_036_854_775_808.0; // -2^63 (exact)
+    const MAX_I64_EXCL_F64: f64 = 9_223_372_036_854_775_808.0; // 2^63 (exact)
+    if f < MIN_I64_F64 {
+        return Ordering::Greater;
+    }
+    if f >= MAX_I64_EXCL_F64 {
+        return Ordering::Less;
+    }
+    let trunc = f.trunc() as i64;
+    i.cmp(&trunc).then_with(|| {
+        if f == 0.0 && f.is_sign_negative() {
+            Ordering::Greater
+        } else {
+            let frac = f.fract();
+            if frac == 0.0 {
+                Ordering::Equal
+            } else {
+                0.0_f64.total_cmp(&frac)
             }
         }
+    })
+}
+
+/// 2 つの非 NULL [`CellValue`] を推移律・反対称律を満たす全順序で比較する。
+fn compare_non_null_cell_values(a: &CellValue, b: &CellValue) -> Ordering {
+    let rank_a = cell_sort_rank(a);
+    let rank_b = cell_sort_rank(b);
+    if rank_a != rank_b {
+        return rank_a.cmp(&rank_b);
+    }
+    match (a, b) {
+        (CellValue::Int(x), CellValue::Int(y)) => x.cmp(y),
+        (CellValue::Float(x), CellValue::Float(y)) => x.total_cmp(y),
+        (CellValue::Int(x), CellValue::Float(y)) => compare_i64_f64(*x, *y),
+        (CellValue::Float(x), CellValue::Int(y)) => compare_i64_f64(*y, *x).reverse(),
+        (CellValue::Decimal(x), CellValue::Decimal(y)) => {
+            match (x.parse::<f64>(), y.parse::<f64>()) {
+                (Ok(fx), Ok(fy)) => fx.total_cmp(&fy).then_with(|| x.cmp(y)),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => x.cmp(y),
+            }
+        }
+        (CellValue::Bool(x), CellValue::Bool(y)) => x.cmp(y),
         _ => a.display_str().cmp(&b.display_str()),
     }
 }
@@ -1197,4 +1251,102 @@ fn render_readonly_transposed_view(
                 });
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ququ_core::ColumnMeta;
+
+    fn make_mixed_rs(values: Vec<CellValue>) -> ResultSet {
+        let mut rs = ResultSet::with_columns(vec![ColumnMeta {
+            name: "v".into(),
+            data_type: "ANY".into(),
+            nullable: true,
+        }]);
+        for v in values {
+            rs.push_row(vec![v]);
+        }
+        rs
+    }
+
+    #[test]
+    fn mixed_type_sort_keeps_null_last_and_obeys_total_order() {
+        let samples = vec![
+            CellValue::Null,
+            CellValue::Int(2),
+            CellValue::Int(10),
+            CellValue::Float(5.5),
+            CellValue::Float(f64::NAN),
+            CellValue::Float(-f64::NAN),
+            CellValue::Float(f64::INFINITY),
+            CellValue::Float(f64::NEG_INFINITY),
+            CellValue::Float(-0.0),
+            CellValue::Float(0.0),
+            CellValue::Int(0),
+            CellValue::Int(i64::MAX),
+            CellValue::Int(i64::MAX - 1),
+            CellValue::Int(i64::MIN),
+            CellValue::Decimal("100.5".into()),
+            CellValue::Decimal("20.0".into()),
+            CellValue::Bool(true),
+            CellValue::Bool(false),
+            CellValue::Text("5".into()),
+            CellValue::Text("10".into()),
+            CellValue::Null,
+        ];
+
+        let non_null: Vec<&CellValue> = samples.iter().filter(|v| !v.is_null()).collect();
+        // 反対称律および推移律の全組合せ検証
+        for &a in &non_null {
+            assert_eq!(compare_non_null_cell_values(a, a), Ordering::Equal);
+            for &b in &non_null {
+                let ab = compare_non_null_cell_values(a, b);
+                let ba = compare_non_null_cell_values(b, a);
+                assert_eq!(ab, ba.reverse(), "反対称律違反: a={a:?}, b={b:?}");
+                for &c in &non_null {
+                    let bc = compare_non_null_cell_values(b, c);
+                    let ac = compare_non_null_cell_values(a, c);
+                    if ab == Ordering::Less && bc == Ordering::Less {
+                        assert_eq!(ac, Ordering::Less, "推移律違反: {a:?} < {b:?} < {c:?}");
+                    }
+                    if ab == Ordering::Equal && bc == Ordering::Equal {
+                        assert_eq!(ac, Ordering::Equal, "推移律違反: {a:?} == {b:?} == {c:?}");
+                    }
+                }
+            }
+        }
+
+        let rs = make_mixed_rs(samples);
+        let vis = vec![0usize];
+
+        let asc = compute_readonly_view_rows(&rs, &vis, "", Some(0), true, "YYYY-MM-DD");
+        let desc = compute_readonly_view_rows(&rs, &vis, "", Some(0), false, "YYYY-MM-DD");
+
+        // 昇順・降順のどちらでも末尾 2 行が NULL であること
+        for idxs in [&asc, &desc] {
+            let n = idxs.len();
+            assert!(rs.get(idxs[n - 1], 0).unwrap().is_null());
+            assert!(rs.get(idxs[n - 2], 0).unwrap().is_null());
+            assert!(
+                idxs[..n - 2]
+                    .iter()
+                    .all(|&r| !rs.get(r, 0).unwrap().is_null())
+            );
+        }
+
+        // 数値カテゴリ内での昇順順序（2 < 5.5 < 10）と Text カテゴリが後ろにあること
+        let pos = |idxs: &[usize], target: &CellValue| {
+            idxs.iter()
+                .position(|&r| rs.get(r, 0) == Some(target))
+                .unwrap()
+        };
+        assert!(pos(&asc, &CellValue::Int(2)) < pos(&asc, &CellValue::Float(5.5)));
+        assert!(pos(&asc, &CellValue::Float(5.5)) < pos(&asc, &CellValue::Int(10)));
+        assert!(pos(&asc, &CellValue::Int(10)) < pos(&asc, &CellValue::Text("5".into())));
+
+        // 降順では数値カテゴリ内で 10 > 5.5 > 2
+        assert!(pos(&desc, &CellValue::Int(10)) < pos(&desc, &CellValue::Float(5.5)));
+        assert!(pos(&desc, &CellValue::Float(5.5)) < pos(&desc, &CellValue::Int(2)));
+    }
 }

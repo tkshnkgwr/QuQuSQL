@@ -23,20 +23,20 @@ Inheriting the strengths of the reference screen (OSqlEdit)—**"minimal eye mov
 +---------------------------------------------------------+ type   [TABLE           ▼]  |
 |    |0        10        20        30        40        50 | filter [____________▼][clr] |
 |  1 |select * from dual;                                 +-----------------------------+
-|  2 |                                                    | OBJECT_NAME       | COMMENTS|
-|  3 |                                                    | ROLES             | Roles   |
-|  4 | [Top-Left Pane: SQL Editor]                        | ORDERS            | Orders  |
-|    | (Line No, Ruler, Invisibles, Completion)           | PRODUCTS          | Products|
-|    |                                                    | ... (Virtual Scroll)        |
+| 2   |                                          | OBJECT_NAME          | COMMENTS |
+| :-- | :--------------------------------------- | :------------------- | :------- |
+| 4   | [Top-Left Pane: SQL Editor]              | ORDERS               | Orders   |
+|     | (Line No, Ruler, Invisibles, Completion) | PRODUCTS             | Products |
+|     |                                          | ... (Virtual Scroll) |          |
 +======================(Horizontal Splitter)==============+=====(Horizontal Splitter)===+
 | [Log] [Result Grid (1 row)] [Explain] [History] [Lib]   | [Column][Index][Const...▶]  |
 +---------------------------------------------------------+ filter [____________▼][clr] |
 | -- 2026/11/26 18:09:51                                  +-----------------------------+
-| select * from dual                                      | column name | type   | n    |
-| ---------------- Explain Plan ----------------          | USER_NAME   | VARC.. | N    |
-| SELECT STATEMENT   Cost = 2                             | EMAIL       | VARC.. | Y    |
-| TABLE ACCESS FULL DUAL                                  | CREATED_AT  | DATE   | N    |
-| [Bottom-Left Pane: Results / Log / Plan / Grid]         | [Bottom-Right: Details]     |
+| select * from dual                              | column name             | type   | n   |
+| :---------------------------------------------- | :---------------------- | :----- | :-- |
+| SELECT STATEMENT   Cost = 2                     | EMAIL                   | VARC.. | Y   |
+| TABLE ACCESS FULL DUAL                          | CREATED_AT              | DATE   | N   |
+| [Bottom-Left Pane: Results / Log / Plan / Grid] | [Bottom-Right: Details] |        |     |
 +---------------------------------------------------------+-----------------------------+
 | UTF-8, CRLF(\r\n) | User@DBNAME | Tx: Clean | Ln 1, Col 16 | Sel: 1 cell              |
 +---------------------------------------------------------------------------------------+
@@ -115,8 +115,9 @@ Switches between the following sub-tabs (with future extensibility to display Lo
     - **Get DDL** (retrieves `CREATE` DDL for the object and opens it in a new SQL tab)
     - Copy Object Name
     - Open in Grid / Export Table Specification...
-- **Help Menu & About Dialog**:
+- **Help Menu, About Dialog & Auto-Update**:
   - `Help(H)` → `About...` displays the version dialog (dynamically reading the version number from `CARGO_PKG_VERSION`, never hardcoded in source).
+  - `Help(H)` → `Check for Updates...` manually checks for the latest release, and a notification badge appears on the right end of the menu bar when a newer version is available.
 
 ### 3.6 Bottom-Right Pane: Object Details Pane
 - **Tabs**: `Column` | `Index` | `Constraint` | `R_Constraint` | `Trigger` | `Privilege` | `DDL`
@@ -159,16 +160,16 @@ Displays fixed segments from left to right:
 
 ## 5. Primary Keyboard Shortcuts (Customizable)
 
-| Action                                        | Default Key                             | Notes                                               |
-| :-------------------------------------------- | :-------------------------------------- | :-------------------------------------------------- |
-| Execute SQL (statement at cursor / selection) | `Ctrl + Enter` or `F5`                  | `F5` also bound for OSqlEdit compatibility          |
-| Execute SQL Sequentially (entire script)      | `Ctrl + Shift + Enter`                  | Executes semicolon-delimited statements in sequence |
-| Get Explain Plan                              | `F9`                                    | Explain Plan                                        |
-| Cancel Running Query                          | `Esc`                                   | Active only during execution                        |
-| Trigger Code Completion                       | `Ctrl + Space`                          | Auto-popup can also be configured                   |
-| Show Parameter Hints                          | `Ctrl + Shift + Space`                  | Function arguments popup                            |
-| Format SQL                                    | `Ctrl + Shift + F`                      |                                                     |
-| Find / Replace                                | `Ctrl + F` / `Ctrl + H`                 | Shared across editor and grid                       |
-| Set Grid Cell to `NULL`                       | `Delete`                                | In edit mode                                        |
-| Start Inline Cell Edit                        | `F2`                                    | Dedicated dialog for long text / CLOB               |
-| Duplicate Selected Row (Grid)                 | `Ctrl + D`                              | Convenient for creating test data                   |
+| Action                                        | Default Key             | Notes                                               |
+| :-------------------------------------------- | :---------------------- | :-------------------------------------------------- |
+| Execute SQL (statement at cursor / selection) | `Ctrl + Enter` or `F5`  | `F5` also bound for OSqlEdit compatibility          |
+| Execute SQL Sequentially (entire script)      | `Ctrl + Shift + Enter`  | Executes semicolon-delimited statements in sequence |
+| Get Explain Plan                              | `F9`                    | Explain Plan                                        |
+| Cancel Running Query                          | `Esc`                   | Active only during execution                        |
+| Trigger Code Completion                       | `Ctrl + Space`          | Auto-popup can also be configured                   |
+| Show Parameter Hints                          | `Ctrl + Shift + Space`  | Function arguments popup                            |
+| Format SQL                                    | `Ctrl + Shift + F`      |                                                     |
+| Find / Replace                                | `Ctrl + F` / `Ctrl + H` | Shared across editor and grid                       |
+| Set Grid Cell to `NULL`                       | `Delete`                | In edit mode                                        |
+| Start Inline Cell Edit                        | `F2`                    | Dedicated dialog for long text / CLOB               |
+| Duplicate Selected Row (Grid)                 | `Ctrl + D`              | Convenient for creating test data                   |

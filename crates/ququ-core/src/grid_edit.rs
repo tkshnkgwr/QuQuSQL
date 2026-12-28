@@ -502,7 +502,9 @@ impl GridPatch {
                         self.cell_edits.insert((*row, *col), target.clone());
                     }
                 } else {
-                    let slot_idx = *row - self.base_row_count;
+                    let Some(slot_idx) = row.checked_sub(self.base_row_count) else {
+                        return;
+                    };
                     if let Some(slot) = self.inserted_rows.get_mut(slot_idx)
                         && *col < slot.values.len()
                     {
@@ -511,7 +513,9 @@ impl GridPatch {
                 }
             }
             GridEditOp::InsertRow { row, values } => {
-                let slot_idx = *row - self.base_row_count;
+                let Some(slot_idx) = row.checked_sub(self.base_row_count) else {
+                    return;
+                };
                 if forward {
                     if slot_idx < self.inserted_rows.len() {
                         // Redo 時など既存スロットを再利用する場合はアクティブ状態と値を復元する
@@ -535,7 +539,9 @@ impl GridPatch {
                 }
             }
             GridEditOp::DeactivateInsertedRow { row } => {
-                let slot_idx = *row - self.base_row_count;
+                let Some(slot_idx) = row.checked_sub(self.base_row_count) else {
+                    return;
+                };
                 if let Some(slot) = self.inserted_rows.get_mut(slot_idx) {
                     slot.active = !forward;
                 }

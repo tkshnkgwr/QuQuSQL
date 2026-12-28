@@ -38,9 +38,9 @@ cargo test -p ququ-ui
 # 3. Oracle live integration tests (only when connection info is provided via environment variables)
 cargo test -p ququ-db-oracle -- --ignored --nocapture
 
-# 4. Clippy static analysis & RustDoc build verification (ensure no missing_docs warnings)
-cargo clippy --workspace --all-targets
-cargo doc --workspace --no-deps
+# 4. Clippy static analysis & RustDoc build verification (CI-aligned: zero warnings)
+cargo clippy --workspace --all-targets -- -D warnings
+$env:RUSTDOCFLAGS="-D warnings"; cargo doc --workspace --no-deps --document-private-items
 ```
 
 ---

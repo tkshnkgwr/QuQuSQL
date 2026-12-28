@@ -8,6 +8,23 @@ All notable changes to this project will be documented in this file. The format 
 
 ---
 
+## [0.1.7-beta] - 2026-12-28
+
+### Changed
+- **Shared Crate Update & Bilingual Docs Sync (`/project-inspector`, `/docs-sync`)**:
+  - Updated `common_lib` from `v0.6.0` to **`v0.7.0`**.
+  - Synchronized bilingual `SETTINGS_DESIGN.md` (added `5. Updates` category), `GUI_DESIGN.md` (added `Check for Updates...` menu / notification badge and fixed EN table alignment), `ARCHITECTURE.md` (documented auto-update responsibilities), `TESTING.md` (aligned `clippy` / `doc` commands with CI), and `README.md` / `README_JA.md`, and aligned Markdown tables across all 24 files.
+
+### Fixed
+- **Safety, Boundary & Search Precision Fixes with Regression Tests**:
+  - Introduced type-category ranking and `compare_i64_f64` (handling `-0.0`, `±NaN`, `±inf`, and large `i64`) in the readonly grid (`crates/ququ-ui/src/grid/readonly.rs`) to guarantee strict total ordering for mixed dynamic types, kept `NULL` last in both ascending and descending sorts, and added an exhaustive total-order regression test.
+  - Replaced 3 raw subtractions in `GridEditBuffer::apply_op` (`crates/ququ-core/src/grid_edit.rs`) with `checked_sub` guards.
+  - Added `escape_oracle_like_pattern` in Oracle `grep_database` (`crates/ququ-db-oracle/src/lib.rs`) with `ESCAPE '\'` on all 5 `LIKE :1` clauses, hardened `total_affected` accumulation with `saturating_add` + `usize::try_from`, and added a unit test.
+  - Updated `format_iso_datetime_into` (`crates/ququ-core/src/value.rs`) to treat `MM` after `HH` / `HH24` as minutes and added a unit test.
+  - Hardened `elapsed_ms` conversion in query history persistence (`crates/ququ-app/src/main.rs`) using `i64::try_from(...).unwrap_or(i64::MAX)`.
+
+---
+
 ## [0.1.6-beta] - 2026-12-25
 
 ### Changed

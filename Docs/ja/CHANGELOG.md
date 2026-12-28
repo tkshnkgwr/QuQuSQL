@@ -8,6 +8,23 @@
 
 ---
 
+## [0.1.7-beta] - 2026-12-28
+
+### Changed
+- **共有クレート最新化・日英ドキュメント同期 (`/project-inspector`, `/docs-sync`)**:
+  - `common_lib` を `v0.6.0` から **`v0.7.0`** へ更新。
+  - 日英の `SETTINGS_DESIGN.md`（`5. アップデート` カテゴリ追記）、`GUI_DESIGN.md`（`アップデートを確認...` メニュー・通知バッジ追記および EN 表整列修正）、`ARCHITECTURE.md`（自動更新責務追記）、`TESTING.md`（CI 準拠の `clippy` / `doc` コマンド統一）、`README.md` / `README_JA.md` を同期し、全 24 Markdown ファイルのテーブルを垂直整列。
+
+### Fixed
+- **安全性・境界値・検索精度の修正と回帰テスト追加**:
+  - 読み取り専用グリッド（`crates/ququ-ui/src/grid/readonly.rs`）の動的型混在ソートで推移律が破綻しないよう型カテゴリランクおよび `compare_i64_f64`（`-0.0`・`±NaN`・`±inf`・巨大 `i64` 対応）を導入し、降順ソート時も `NULL` を常に末尾へ固定。全順序検証テストを追加。
+  - `GridEditBuffer::apply_op`（`crates/ququ-core/src/grid_edit.rs`）の 3 箇所の減算を `checked_sub` で安全化。
+  - Oracle `grep_database`（`crates/ququ-db-oracle/src/lib.rs`）に `escape_oracle_like_pattern` を導入し、全 5 箇所の `LIKE :1` へ `ESCAPE '\'` を付与。`total_affected` 加算を `saturating_add` + `usize::try_from` に安全化し、単体テストを追加。
+  - `format_iso_datetime_into`（`crates/ququ-core/src/value.rs`）で `HH` / `HH24` 出力後の `MM` を分として扱うよう修正し、単体テストを追加。
+  - クエリ履歴保存（`crates/ququ-app/src/main.rs`）の `elapsed_ms` 変換を `i64::try_from(...).unwrap_or(i64::MAX)` へ安全化。
+
+---
+
 ## [0.1.6-beta] - 2026-12-25
 
 ### Changed

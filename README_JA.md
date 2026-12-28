@@ -6,7 +6,7 @@
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg)](https://www.rust-lang.org)
-[![Version](https://img.shields.io/badge/version-v0.1.6--beta-brightgreen.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-v0.1.7--beta-brightgreen.svg)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://github.com/tkshnkgwr/QuQuSQL)
 
 [English](./README.md) | [日本語](./README_JA.md)
@@ -24,7 +24,7 @@
 * **開発体制**:
   Rust による設計・実装は、AI（Gemini）と協働しながら進めています。
 * **現在のステータス**:
-  現在はベータ版（`v0.1.6-beta`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）、Phase 4（DB 内 Grep・単票ビュー・長文/LOB 編集ダイアログ・更新可能ビュー/仮想列判定・外部テーマ＆キーマップカスタマイズ）、および **Phase 5-0（マルチ DBMS 共通基盤：方言抽象化・接続設定拡張・エラー行抽出の整備）** が実装済みです。Phase 5-1 以降（PostgreSQL / MySQL / SQL Server 各ドライバ実装）は将来実装予定です。
+  現在はベータ版（`v0.1.7-beta`）です。Phase 1（MVP 基盤・SQL 実行・オブジェクトブラウザ・本番誤操作防止）、Phase 2（テーブル直接編集・`SAVEPOINT` 保護バッチ適用・範囲コピー/集計・Zed 風タブバー）、Phase 3（OSqlEdit 高度化・コード補完・SQL 整形・実行計画・バインド変数・テーブル仕様書一括出力・実行履歴＆SQL ライブラリ）、Phase 4（DB 内 Grep・単票ビュー・長文/LOB 編集ダイアログ・更新可能ビュー/仮想列判定・外部テーマ＆キーマップカスタマイズ）、および **Phase 5-0（マルチ DBMS 共通基盤：方言抽象化・接続設定拡張・エラー行抽出の整備）** が実装済みです。Phase 5-1 以降（PostgreSQL / MySQL / SQL Server 各ドライバ実装）は将来実装予定です。
 * **Pure Rust & 安全第一**:
   Oracle Instant Client を必要としない Pure Rust 接続（`oracle-rs`）と SQLite（`rusqlite 0.43` bundled）を採用し、パスワード非保存・手動トランザクション徹底・本番環境ガードを標準で備えています。
 
@@ -67,6 +67,8 @@
   - **手動トランザクション徹底**: 自動 `COMMIT` を行わず、明示的な `Commit` / `Rollback` 操作のみで確定・取消を行います。
   - **SAVEPOINT 保護適用**: グリッド編集の適用は `SAVEPOINT` 保護下かつ厳密 1 行検証で行い、不整合が発生した場合はバッチ全体を自動ロールバックします。
   - **本番環境ガード**: 環境区分（`Local` / `Development` / `Staging` / `Production`）に応じた視覚識別、本番接続時の赤系警告バナー表示、Read-Only 初期接続、`WHERE` 句なし `UPDATE` / `DELETE` 実行時のキャンセル優先確認モーダルを備えています。
+- 🔄 **自動更新チェック (`common_lib`)**:
+  - `common_lib` の自動更新機能により、起動時／手動での最新リリース確認、メニューバー右端の更新通知バッジ、および設定ダイアログからのプレリリース有無・自動チェック制御に対応しています。
 
 ---
 
@@ -100,15 +102,15 @@ graph TD
     Sql --> Core
 ```
 
-| クレート名       | 責務と役割                                                                                                                                           | ワークスペース内依存                                                  |
-| :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
-| `ququ-core`      | 省メモリ `ResultSet`、直接編集モデル (`EditableTableData` / `GridPatch`)、CSV/TSV/INSERT 出力、接続設定・`tnsnames.ora` パーサ、マルチ DBMS 方言定義 | なし                                                                  |
-| `ququ-sql`       | SQL トークナイザ・文分割・`StatementKind` 判定、`WHERE` なし危険 DML 検知、マルチ DBMS 対応最小差分パラメータ化 DML 生成                             | `ququ-core`                                                           |
-| `ququ-db`        | `DbSessionFactory` / `DbSession` 抽象トレイト、UI 非ブロッキングの非同期 DB ワーカー                                                                 | `ququ-core`, `ququ-sql`                                               |
-| `ququ-db-sqlite` | SQLite ドライバ実装（`rusqlite 0.43` bundled、手動トランザクション、`SAVEPOINT` 保護適用）                                                           | `ququ-core`, `ququ-db`                                                |
-| `ququ-db-oracle` | Oracle Database ドライバ実装（Pure Rust `oracle-rs`、`ROWID` 編集、メタデータ取得）                                                                  | `ququ-core`, `ququ-db`                                                |
-| `ququ-ui`        | `egui 0.38` 2×2 レイアウト、SQL エディタ、仮想結果グリッド／編集グリッド、オブジェクトブラウザ、安全確認ダイアログ                                   | `ququ-core`, `ququ-sql`                                               |
-| `ququ-app`       | アプリケーション本体エントリポイント（`eframe 0.38` + `mimalloc` + Windows 日本語フォント初期化）                                                    | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui` |
+| クレート名       | 責務と役割                                                                                                                                           | ワークスペース内依存                                                                |
+| :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------- |
+| `ququ-core`      | 省メモリ `ResultSet`、直接編集モデル (`EditableTableData` / `GridPatch`)、CSV/TSV/INSERT 出力、接続設定・`tnsnames.ora` パーサ、マルチ DBMS 方言定義 | なし                                                                                |
+| `ququ-sql`       | SQL トークナイザ・文分割・`StatementKind` 判定、`WHERE` なし危険 DML 検知、マルチ DBMS 対応最小差分パラメータ化 DML 生成                             | `ququ-core`                                                                         |
+| `ququ-db`        | `DbSessionFactory` / `DbSession` 抽象トレイト、UI 非ブロッキングの非同期 DB ワーカー                                                                 | `ququ-core`, `ququ-sql`                                                             |
+| `ququ-db-sqlite` | SQLite ドライバ実装（`rusqlite 0.43` bundled、手動トランザクション、`SAVEPOINT` 保護適用）                                                           | `ququ-core`, `ququ-db`                                                              |
+| `ququ-db-oracle` | Oracle Database ドライバ実装（Pure Rust `oracle-rs`、`ROWID` 編集、メタデータ取得）                                                                  | `ququ-core`, `ququ-db`                                                              |
+| `ququ-ui`        | `egui 0.38` 2×2 レイアウト、SQL エディタ、仮想結果グリッド／編集グリッド、オブジェクトブラウザ、安全確認・更新ダイアログ                             | `ququ-core`, `ququ-sql`, `common_lib`                                               |
+| `ququ-app`       | アプリケーション本体エントリポイント（`eframe 0.38` + `mimalloc` + Windows 日本語フォント初期化 + 自動更新統括）                                     | `ququ-core`, `ququ-db`, `ququ-db-sqlite`, `ququ-db-oracle`, `ququ-ui`, `common_lib` |
 
 ---
 
@@ -130,8 +132,8 @@ cargo install --path crates/ququ-app
 # GitHub (最新 main) から直接インストール
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app
 
-# バージョンタグを指定してインストール（例: v0.1.6-beta）
-cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.6-beta ququ-app
+# バージョンタグを指定してインストール（例: v0.1.7-beta）
+cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git --tag v0.1.7-beta ququ-app
 
 # 既存インストールを最新版へ上書き更新
 cargo install --git https://github.com/tkshnkgwr/QuQuSQL.git ququ-app --force

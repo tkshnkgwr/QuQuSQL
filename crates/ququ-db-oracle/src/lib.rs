@@ -857,7 +857,7 @@ impl DbSession for OracleSession {
         if needle.is_empty() {
             return Ok(Vec::new());
         }
-        let pattern = format!("%{}%", needle.to_ascii_uppercase());
+        let pattern = escape_oracle_like_pattern(needle);
         let owner_upper = owner.trim().to_ascii_uppercase();
         let mut hits = Vec::new();
 
@@ -866,14 +866,14 @@ impl DbSession for OracleSession {
             "SELECT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE, NVL(c.COMMENTS, '') \
              FROM ALL_OBJECTS o \
              LEFT JOIN ALL_TAB_COMMENTS c ON c.OWNER = o.OWNER AND c.TABLE_NAME = o.OBJECT_NAME \
-             WHERE (UPPER(o.OBJECT_NAME) LIKE :1 OR UPPER(NVL(c.COMMENTS, '')) LIKE :1) \
+             WHERE (UPPER(o.OBJECT_NAME) LIKE :1 ESCAPE '\\' OR UPPER(NVL(c.COMMENTS, '')) LIKE :1 ESCAPE '\\') \
                AND ROWNUM <= 200 \
              ORDER BY o.OWNER, o.OBJECT_NAME"
         } else {
             "SELECT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE, NVL(c.COMMENTS, '') \
              FROM ALL_OBJECTS o \
              LEFT JOIN ALL_TAB_COMMENTS c ON c.OWNER = o.OWNER AND c.TABLE_NAME = o.OBJECT_NAME \
-             WHERE o.OWNER = :2 AND (UPPER(o.OBJECT_NAME) LIKE :1 OR UPPER(NVL(c.COMMENTS, '')) LIKE :1) \
+             WHERE o.OWNER = :2 AND (UPPER(o.OBJECT_NAME) LIKE :1 ESCAPE '\\' OR UPPER(NVL(c.COMMENTS, '')) LIKE :1 ESCAPE '\\') \
                AND ROWNUM <= 200 \
              ORDER BY o.OBJECT_NAME"
         };
@@ -929,14 +929,14 @@ impl DbSession for OracleSession {
              FROM ALL_TAB_COLUMNS c \
              LEFT JOIN ALL_COL_COMMENTS cm \
                ON cm.OWNER = c.OWNER AND cm.TABLE_NAME = c.TABLE_NAME AND cm.COLUMN_NAME = c.COLUMN_NAME \
-             WHERE (UPPER(c.COLUMN_NAME) LIKE :1 OR UPPER(NVL(cm.COMMENTS, '')) LIKE :1) \
+             WHERE (UPPER(c.COLUMN_NAME) LIKE :1 ESCAPE '\\' OR UPPER(NVL(cm.COMMENTS, '')) LIKE :1 ESCAPE '\\') \
                AND ROWNUM <= 200"
         } else {
             "SELECT c.OWNER, c.TABLE_NAME, c.COLUMN_NAME, NVL(cm.COMMENTS, '') \
              FROM ALL_TAB_COLUMNS c \
              LEFT JOIN ALL_COL_COMMENTS cm \
                ON cm.OWNER = c.OWNER AND cm.TABLE_NAME = c.TABLE_NAME AND cm.COLUMN_NAME = c.COLUMN_NAME \
-             WHERE c.OWNER = :2 AND (UPPER(c.COLUMN_NAME) LIKE :1 OR UPPER(NVL(cm.COMMENTS, '')) LIKE :1) \
+             WHERE c.OWNER = :2 AND (UPPER(c.COLUMN_NAME) LIKE :1 ESCAPE '\\' OR UPPER(NVL(cm.COMMENTS, '')) LIKE :1 ESCAPE '\\') \
                AND ROWNUM <= 200"
         };
         if let Ok(res) = self.rt.block_on(self.conn.query(col_sql, &obj_params)) {
@@ -980,11 +980,11 @@ impl DbSession for OracleSession {
         // 3. ALL_SOURCE ソースコード検索（行番号付き）
         let src_sql = if owner_upper.is_empty() {
             "SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE \
-             WHERE UPPER(TEXT) LIKE :1 AND ROWNUM <= 200 \
+             WHERE UPPER(TEXT) LIKE :1 ESCAPE '\\' AND ROWNUM <= 200 \
              ORDER BY OWNER, NAME, LINE"
         } else {
             "SELECT OWNER, NAME, TYPE, LINE, TEXT FROM ALL_SOURCE \
-             WHERE OWNER = :2 AND UPPER(TEXT) LIKE :1 AND ROWNUM <= 200 \
+             WHERE OWNER = :2 AND UPPER(TEXT) LIKE :1 ESCAPE '\\' AND ROWNUM <= 200 \
              ORDER BY NAME, LINE"
         };
         if let Ok(res) = self.rt.block_on(self.conn.query(src_sql, &obj_params)) {
@@ -1176,7 +1176,8 @@ impl DbSession for OracleSession {
                     dml.preview_sql
                 );
             }
-            total_affected += affected as usize;
+            total_affected =
+                total_affected.saturating_add(usize::try_from(affected).unwrap_or(usize::MAX));
         }
 
         // 自動 COMMIT せず未コミット件数のみ加算してユーザーの手動確定を待つ
@@ -1187,6 +1188,17 @@ impl DbSession for OracleSession {
     fn db_info(&self) -> String {
         format!("Oracle ({})", self.target_label)
     }
+}
+
+/// Oracle `LIKE ... ESCAPE '\'` 用の部分一致パターンを生成する。
+///
+/// キーワード内の `\`, `%`, `_` をバックスラッシュでエスケープし、大文字化した上で前後に `%` を付与する。
+pub(crate) fn escape_oracle_like_pattern(keyword: &str) -> String {
+    let escaped = keyword
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{}%", escaped.to_ascii_uppercase())
 }
 
 #[cfg(test)]

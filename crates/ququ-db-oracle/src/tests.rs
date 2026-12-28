@@ -177,6 +177,14 @@ fn builds_fallback_table_ddl_from_dictionary_metadata() {
 }
 
 #[test]
+fn escapes_oracle_like_wildcards_for_grep() {
+    assert_eq!(escape_oracle_like_pattern("emp"), "%EMP%");
+    assert_eq!(escape_oracle_like_pattern("emp_id"), "%EMP\\_ID%");
+    assert_eq!(escape_oracle_like_pattern("100%off"), "%100\\%OFF%");
+    assert_eq!(escape_oracle_like_pattern(r"a\b_c%d"), r"%A\\B\_C\%D%");
+}
+
+#[test]
 #[ignore = "Oracle 実機接続環境が必要な統合テスト"]
 fn live_oracle_smoke_test() {
     let host = std::env::var("QUQU_ORACLE_HOST").unwrap();
